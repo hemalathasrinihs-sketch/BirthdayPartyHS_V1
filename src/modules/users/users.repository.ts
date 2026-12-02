@@ -1,18 +1,5 @@
-import { ObjectId } from "mongodb";
 import { getDatabase } from "@/server/db/mongodb";
-
-export type GoogleUserProfile = {
-  googleSubject: string;
-  email: string;
-  displayName: string;
-  profileImage: string | null;
-};
-
-export type UserDocument = GoogleUserProfile & {
-  _id: ObjectId;
-  createdAt: Date;
-  updatedAt: Date;
-};
+import type { GoogleUserProfile, UserDocument } from "@/modules/users/users.types";
 
 export async function upsertGoogleUser(profile: GoogleUserProfile): Promise<void> {
   const database = await getDatabase();

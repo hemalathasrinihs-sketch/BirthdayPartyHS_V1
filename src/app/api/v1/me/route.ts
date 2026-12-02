@@ -1,5 +1,5 @@
 import { auth } from "@/auth";
-import { findUserByGoogleSubject } from "@/modules/users/users.repository";
+import { getOrganizerProfileByGoogleSubject } from "@/modules/users/users.service";
 
 export const runtime = "nodejs";
 
@@ -12,7 +12,7 @@ export async function GET() {
     );
   }
 
-  const user = await findUserByGoogleSubject(session.user.id);
+  const user = await getOrganizerProfileByGoogleSubject(session.user.id);
   if (!user) {
     return Response.json(
       { error: { code: "USER_NOT_FOUND", message: "Organizer profile was not found." } },
@@ -23,7 +23,7 @@ export async function GET() {
   return Response.json({
     data: {
       user: {
-        id: user._id.toString(),
+        id: user.id,
         email: user.email,
         displayName: user.displayName,
         profileImage: user.profileImage,
