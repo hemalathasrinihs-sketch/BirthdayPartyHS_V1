@@ -1,0 +1,10 @@
+# Preserve approved source references and the earlier PDF conversion utility.
+docs/reference/
+convert_pdfs.py
+
+# Generated artifacts
+node_modules/
+.next/
+coverage/
+playwright-report/
+test-results/

@@ -35,9 +35,7 @@ export async function upsertGoogleUser(profile: GoogleUserProfile): Promise<void
   );
 }
 
-export async function findUserByGoogleSubject(
-  googleSubject: string,
-): Promise<UserDocument | null> {
+export async function findUserByGoogleSubject(googleSubject: string): Promise<UserDocument | null> {
   const database = await getDatabase();
   return database.collection<UserDocument>("users").findOne({ googleSubject });
 }
