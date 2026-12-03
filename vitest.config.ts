@@ -23,7 +23,11 @@ const aliases = Object.fromEntries(
 export default defineConfig({
   resolve: { alias: aliases },
   test: {
-    include: ["tests/unit/**/*.test.ts", "tests/integration/**/*.test.ts"],
+    include: [
+      "tests/unit/**/*.test.ts",
+      "tests/unit/**/*.test.mjs",
+      "tests/integration/**/*.test.ts",
+    ],
     environment: "node",
   },
 });
