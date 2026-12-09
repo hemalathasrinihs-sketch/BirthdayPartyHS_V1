@@ -61,3 +61,11 @@ The integration tests use a uniquely named temporary collection and remove it af
 - `npm run build`
 
 The initial pages are placeholders. Party management features will be added after the open design decisions in `docs/architecture/OPEN_DECISIONS.md` are reviewed.
+
+### Event token key configuration
+
+The server requires `EVENT_TOKEN_KEYRING` and `EVENT_TOKEN_ACTIVE_KEY_VERSION`. The keyring is a JSON object mapping version identifiers to canonical base64url encodings of 32 cryptographically random bytes. Keep the keyring in `.env.local` or the deployment secret store; never commit real key material. The active version must exist in the configured keyring. Tokens are deterministic HMAC-SHA-256 values over a versioned domain label, purpose, event ID, key version, and token version, so links can be reconstructed after restarts without storing raw tokens.
+
+Before issuing tokens during deployment or provisioning, register the configured key version in `eventTokenKeyVersions` by calling the server-side `registerEventTokenKeyVersion` operation with the application database and `EVENT_TOKEN_ACTIVE_KEY_VERSION`. Confirm it returns `ACTIVE`; token generation and verification fail closed if the registry entry is missing or revoked. Registration writes key-version metadata only, not key material. Every future key must use a new, immutable version identifier. Never replace the secret under an existing version identifier; keep prior versions configured for as long as their tokens still need to be reconstructed or accepted.
+
+Token verification checks the `eventTokenKeyVersions` registry on the MongoDB primary with majority read concern on every request; it does not cache registry status and rejects tokens if registry status cannot be verified. Key-version revocation uses a primary update with majority write concern and is effective after majority acknowledgement. Revoking a key version immediately invalidates all its tokens, including previous invitation tokens within the normal 24-hour grace period.
