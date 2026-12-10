@@ -22,6 +22,8 @@ const indexDefinitions = [
   {
     collection: "events",
     keys: { "invitationTokens.hash": 1 },
+    // The multikey unique index prevents token-hash reuse across events. The repository validates
+    // the per-event CURRENT/PREVIOUS cardinality because a unique multikey index cannot do that.
     options: {
       unique: true,
       name: "uq_events_invitation_token_hash",
@@ -30,12 +32,24 @@ const indexDefinitions = [
   },
   {
     collection: "events",
-    keys: { galleryTokenHash: 1 },
+    keys: { "galleryTokens.hash": 1 },
+    // Existing databases may retain uq_events_gallery_token_hash on the legacy singular field.
+    // This provisioner intentionally leaves that index untouched; removal requires approval.
     options: {
       unique: true,
-      name: "uq_events_gallery_token_hash",
-      partialFilterExpression: { galleryTokenHash: { $type: "string" } },
+      name: "uq_events_gallery_tokens_hash",
+      partialFilterExpression: { "galleryTokens.hash": { $type: "string" } },
     },
+  },
+  {
+    collection: "eventCreationIdempotency",
+    keys: { ownerId: 1, keyHash: 1 },
+    options: { unique: true, name: "uq_event_creation_idempotency_owner_key" },
+  },
+  {
+    collection: "eventCreationIdempotency",
+    keys: { expiresAt: 1 },
+    options: { expireAfterSeconds: 0, name: "ttl_event_creation_idempotency_expires_at" },
   },
   {
     collection: "events",
@@ -60,6 +74,11 @@ const indexDefinitions = [
     collection: "eventMembers",
     keys: { email: 1, status: 1 },
     options: { name: "ix_event_members_email_status" },
+  },
+  {
+    collection: "eventMembers",
+    keys: { eventId: 1, email: 1 },
+    options: { name: "ix_event_members_event_email" },
   },
   {
     collection: "activeEventMemberships",

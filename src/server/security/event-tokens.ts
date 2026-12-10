@@ -15,6 +15,7 @@ export type EventTokenMetadata = {
   keyVersion: string;
   tokenVersion: number;
   hash: string;
+  status?: "CURRENT" | "PREVIOUS";
   validUntil?: Date | null;
 };
 
@@ -111,6 +112,7 @@ export async function generateEventToken(
       keyVersion,
       tokenVersion: input.tokenVersion,
       hash: createHash("sha256").update(token, "utf8").digest("hex"),
+      status: "CURRENT",
       validUntil: null,
     },
   };
@@ -128,6 +130,8 @@ export async function verifyEventToken(
   metadata: EventTokenMetadata,
   now = new Date(),
 ): Promise<boolean> {
+  if (!metadata || typeof metadata !== "object") return false;
+  if (metadata.purpose !== "invitation" && metadata.purpose !== "gallery") return false;
   const keyVersion = extractKeyVersion(metadata);
   if (!keyVersion) return false;
 
@@ -139,7 +143,18 @@ export async function verifyEventToken(
   }
   if (status !== "ACTIVE") return false;
 
-  if (!isWellFormedToken(token) || !HASH_PATTERN.test(metadata.hash)) return false;
+  if (
+    !isWellFormedToken(token) ||
+    typeof metadata.hash !== "string" ||
+    !HASH_PATTERN.test(metadata.hash)
+  ) {
+    return false;
+  }
+  if (metadata.purpose === "invitation") {
+    if (metadata.status !== "CURRENT" && metadata.status !== "PREVIOUS") return false;
+    if (metadata.status === "CURRENT" && metadata.validUntil != null) return false;
+    if (metadata.status === "PREVIOUS" && !(metadata.validUntil instanceof Date)) return false;
+  }
   if (!Number.isFinite(now.getTime())) return false;
   if (metadata.validUntil != null) {
     if (

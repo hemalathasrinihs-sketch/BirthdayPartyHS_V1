@@ -1,37 +1,23 @@
-import { ReadPreference, type Db } from "mongodb";
+import type { Db } from "mongodb";
+import {
+  findEventTokenKeyVersion,
+  registerEventTokenKeyVersionRecord,
+  revokeEventTokenKeyVersionRecord,
+  type EventTokenKeyVersionStatus,
+} from "@/server/db/event-token-key-versions.repository";
 
-export const EVENT_TOKEN_KEY_VERSIONS_COLLECTION = "eventTokenKeyVersions";
-
-export type EventTokenKeyVersionStatus = "ACTIVE" | "REVOKED";
-
-export type EventTokenKeyVersionDocument = {
-  _id: string;
-  status: EventTokenKeyVersionStatus;
-  createdAt: Date;
-  updatedAt: Date;
-  revokedAt?: Date;
-};
-
-function getRegistryCollection(database: Db) {
-  return database.collection<EventTokenKeyVersionDocument>(EVENT_TOKEN_KEY_VERSIONS_COLLECTION, {
-    readPreference: ReadPreference.primary,
-  });
-}
+export { EVENT_TOKEN_KEY_VERSIONS_COLLECTION } from "@/server/db/event-token-key-versions.repository";
+export type {
+  EventTokenKeyVersionDocument,
+  EventTokenKeyVersionStatus,
+} from "@/server/db/event-token-key-versions.repository";
 
 export async function getEventTokenKeyVersionStatus(
   database: Db,
   keyVersion: string,
 ): Promise<EventTokenKeyVersionStatus | null> {
-  const document = await getRegistryCollection(database).findOne(
-    { _id: keyVersion },
-    {
-      readPreference: ReadPreference.primary,
-      readConcern: { level: "majority" },
-    },
-  );
-
-  if (document?.status === "ACTIVE" || document?.status === "REVOKED") return document.status;
-  return null;
+  const document = await findEventTokenKeyVersion(database, keyVersion);
+  return document?.status ?? null;
 }
 
 /** Registers a new key version without ever reactivating a revoked version. */
@@ -40,36 +26,15 @@ export async function registerEventTokenKeyVersion(
   keyVersion: string,
   now = new Date(),
 ): Promise<EventTokenKeyVersionStatus | null> {
-  const result = await getRegistryCollection(database).updateOne(
-    { _id: keyVersion },
-    {
-      $set: { updatedAt: now },
-      $setOnInsert: { status: "ACTIVE", createdAt: now },
-    },
-    { upsert: true, writeConcern: { w: "majority" } },
-  );
-
-  if (!result.acknowledged) throw new Error("Key-version registration was not acknowledged.");
-  return getEventTokenKeyVersionStatus(database, keyVersion);
+  const document = await registerEventTokenKeyVersionRecord(database, keyVersion, now);
+  return document?.status ?? null;
 }
 
-/**
- * Revocation is effective only after MongoDB acknowledges the write with
- * majority write concern. Writes are routed to the primary by the driver.
- */
+/** Revocation is effective only after MongoDB acknowledges the majority write. */
 export async function revokeEventTokenKeyVersion(
   database: Db,
   keyVersion: string,
   now = new Date(),
 ): Promise<void> {
-  const result = await getRegistryCollection(database).updateOne(
-    { _id: keyVersion },
-    {
-      $set: { status: "REVOKED", updatedAt: now, revokedAt: now },
-      $setOnInsert: { createdAt: now },
-    },
-    { upsert: true, writeConcern: { w: "majority" } },
-  );
-
-  if (!result.acknowledged) throw new Error("Key-version revocation was not acknowledged.");
+  return revokeEventTokenKeyVersionRecord(database, keyVersion, now);
 }

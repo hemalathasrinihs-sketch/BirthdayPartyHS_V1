@@ -45,3 +45,16 @@ export const eventListQuerySchema = z.strictObject({
 });
 
 export const idempotencyKeySchema = z.uuid({ version: "v4" });
+
+/** A replay-safe response snapshot that cannot contain token URLs or hashes. */
+export const eventCreationResponseSnapshotSchema = z.strictObject({
+  event: z.strictObject({
+    id: eventIdSchema,
+    childName: z.string().min(1),
+    eventDate: eventDateSchema,
+    timezone: eventTimeZoneSchema,
+    theme: z.string().min(1),
+    venue: eventVenueSchema.optional(),
+    status: z.literal("ACTIVE"),
+  }),
+});

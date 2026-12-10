@@ -242,6 +242,7 @@ describe("event token generation and key-version registry", () => {
       purpose: "invitation",
       tokenVersion: 3,
     });
+    previousInvitation.metadata.status = "PREVIOUS";
     previousInvitation.metadata.validUntil = new Date("2026-12-10T00:00:00.000Z");
     await expect(
       verifyEventToken(
@@ -273,7 +274,7 @@ describe("event token generation and key-version registry", () => {
       tokenVersion: 4,
     });
     const validUntil = new Date("2026-12-10T00:00:00.000Z");
-    const metadata = { ...previousInvitation.metadata, validUntil };
+    const metadata = { ...previousInvitation.metadata, status: "PREVIOUS" as const, validUntil };
 
     await expect(
       verifyEventToken(
@@ -292,6 +293,112 @@ describe("event token generation and key-version registry", () => {
         metadata,
         validUntil,
       ),
+    ).resolves.toBe(false);
+    await expect(
+      verifyEventToken(
+        registry.database,
+        keyringV1,
+        previousInvitation.token,
+        metadata,
+        new Date(validUntil.getTime() + 1),
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("rejects invitation metadata with missing or unknown status", async () => {
+    const registry = createRegistryDatabase();
+    const invitation = await generateEventToken(registry.database, keyringV1, {
+      eventId: EVENT_ID,
+      purpose: "invitation",
+      tokenVersion: 9,
+    });
+    const statuslessMetadata = { ...invitation.metadata };
+    delete statuslessMetadata.status;
+    delete statuslessMetadata.validUntil;
+
+    await expect(
+      verifyEventToken(registry.database, keyringV1, invitation.token, statuslessMetadata),
+    ).resolves.toBe(false);
+    await expect(
+      verifyEventToken(registry.database, keyringV1, invitation.token, {
+        ...invitation.metadata,
+        status: "UNKNOWN",
+      } as never),
+    ).resolves.toBe(false);
+  });
+
+  it("rejects CURRENT invitation metadata with malformed expiry values", async () => {
+    const registry = createRegistryDatabase();
+    const invitation = await generateEventToken(registry.database, keyringV1, {
+      eventId: EVENT_ID,
+      purpose: "invitation",
+      tokenVersion: 10,
+    });
+
+    for (const validUntil of [new Date(Number.NaN), "not-a-date"]) {
+      await expect(
+        verifyEventToken(registry.database, keyringV1, invitation.token, {
+          ...invitation.metadata,
+          validUntil,
+        } as never),
+      ).resolves.toBe(false);
+    }
+  });
+
+  it("verifies gallery tokens without invitation status and rejects malformed gallery metadata", async () => {
+    const registry = createRegistryDatabase();
+    const gallery = await generateEventToken(registry.database, keyringV1, {
+      eventId: EVENT_ID,
+      purpose: "gallery",
+      tokenVersion: 1,
+    });
+    const galleryMetadata = { ...gallery.metadata };
+    delete galleryMetadata.status;
+    delete galleryMetadata.validUntil;
+
+    await expect(
+      verifyEventToken(registry.database, keyringV1, gallery.token, galleryMetadata),
+    ).resolves.toBe(true);
+    await expect(
+      verifyEventToken(registry.database, keyringV1, gallery.token, {
+        ...galleryMetadata,
+        hash: "malformed",
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it("fails closed when a previous invitation token has no expiration", async () => {
+    const registry = createRegistryDatabase();
+    const invitation = await generateEventToken(registry.database, keyringV1, {
+      eventId: EVENT_ID,
+      purpose: "invitation",
+      tokenVersion: 7,
+    });
+
+    await expect(
+      verifyEventToken(registry.database, keyringV1, invitation.token, {
+        ...invitation.metadata,
+        status: "PREVIOUS",
+        validUntil: null,
+      }),
+    ).resolves.toBe(false);
+  });
+
+  it("rejects a previous invitation token derived with a different key version", async () => {
+    const registry = createRegistryDatabase();
+    const invitation = await generateEventToken(registry.database, keyringV1, {
+      eventId: EVENT_ID,
+      purpose: "invitation",
+      tokenVersion: 8,
+    });
+
+    await expect(
+      verifyEventToken(registry.database, keyringV1, invitation.token, {
+        ...invitation.metadata,
+        keyVersion: "v2",
+        status: "PREVIOUS",
+        validUntil: new Date("2026-12-11T00:00:00.000Z"),
+      }),
     ).resolves.toBe(false);
   });
 

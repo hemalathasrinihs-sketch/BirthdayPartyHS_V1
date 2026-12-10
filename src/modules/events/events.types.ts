@@ -5,8 +5,68 @@ import type {
   eventPatchSchema,
   eventVenueSchema,
 } from "@/modules/events/events.schemas";
+import type { ObjectId } from "mongodb";
 
 export type EventStatus = "ACTIVE" | "ARCHIVED" | "DELETED";
+export type InvitationTokenStatus = "CURRENT" | "PREVIOUS";
+
+export type InvitationTokenDocument = {
+  hash: string;
+  keyVersion: string;
+  tokenVersion: number;
+  status: InvitationTokenStatus;
+  validUntil?: Date | null;
+};
+
+/** Gallery metadata contains only the currently valid token; rotation replaces it. */
+export type GalleryTokenDocument = {
+  hash: string;
+  keyVersion: string;
+  tokenVersion: number;
+};
+
+export type EventDocument = {
+  _id: ObjectId;
+  ownerId: ObjectId;
+  childName: string;
+  eventDate: string;
+  timezone: string;
+  theme: string;
+  venue?: EventVenueDocumentFields;
+  status: EventStatus;
+  invitationTokens: InvitationTokenDocument[];
+  galleryTokens: GalleryTokenDocument[];
+  archiveAt?: Date | null;
+  archivedAt?: Date | null;
+  deletedAt?: Date | null;
+  purgeAt?: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+
+/** Safe replay snapshot. Token URLs and security metadata are intentionally excluded. */
+export type EventCreationResponseSnapshot = {
+  event: {
+    id: string;
+    childName: string;
+    eventDate: string;
+    timezone: string;
+    theme: string;
+    venue?: EventVenue;
+    status: "ACTIVE";
+  };
+};
+
+export type EventCreationIdempotencyDocument = {
+  _id: ObjectId;
+  ownerId: ObjectId;
+  keyHash: string;
+  requestHash: string;
+  eventId: ObjectId;
+  responseSnapshot: EventCreationResponseSnapshot;
+  createdAt: Date;
+  expiresAt: Date;
+};
 
 /** Venue shape accepted by the Event API. */
 export type EventVenue = z.infer<typeof eventVenueSchema>;

@@ -206,9 +206,9 @@ separate collections for main entities rather than one oversized event document.
 Collection Illustrative fields Notes
 users googleSubject, email, displayName, profileImage Unique Google subject; verified email.
 events ownerId, childName, eventDate, timezone, theme, venue, status,
-invitationTokenHash, galleryTokenHash, archivedAt, deletedAt,
-purgeAt
+invitationTokens, galleryTokens, archivedAt, deletedAt, purgeAt
 Lifecycle and link token hashes.
+eventCreationIdempotency ownerId, keyHash, requestHash, eventId, responseSnapshot, createdAt, expiresAt Event creation replay protection; TTL cleanup is asynchronous and logical expiry is checked by services.
 eventMembers eventId, userId/email, role, status Owner and co-organizer memberships.
 activeEventMemberships userId, eventId, role Unique userId index enforces one active
 event.

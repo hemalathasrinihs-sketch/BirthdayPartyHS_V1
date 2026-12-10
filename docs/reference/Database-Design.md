@@ -28,8 +28,9 @@ backend. Use MongoDB transactions for multi-document rules that must remain cons
 Collection Purpose
 users Organizer identity and profile linked to Google identity.
 events Birthday event details, lifecycle and hashed access tokens.
-eventMembers Owner/co-organizer membership, including pending memberships.
+eventMembers Owner/co-organizer membership, including pending and removed membership history.
 activeEventMemberships Enforces one active event per organizer.
+eventCreationIdempotency Prevents duplicate event creation requests.
 guestGroups Family-level RSVP records.
 tasks Checklist, task claims and comments.
 expenses Expense, payer and receipt reference.
@@ -61,17 +62,18 @@ Field Description
 _id MongoDB ID
 ownerId Reference to users._id
 childName String
-eventDate Date/time interpreted in event timezone
+eventDate Date-only string in YYYY-MM-DD form, interpreted with timezone
 timezone IANA timezone, e.g. Asia/Kolkata
 theme Predefined theme ID
 venue Embedded venueName, address, contactPerson, contactPhone, directionsUrl
 status ACTIVE | ARCHIVED | DELETED
-invitationTokenHash Hash of shared invitation token
-galleryTokenHash Hash of separate gallery token
+invitationTokens Array of invitation token metadata: hash, keyVersion, tokenVersion, status (CURRENT | PREVIOUS), and validUntil for PREVIOUS tokens
+galleryTokens Array of separate gallery token metadata: hash, keyVersion and tokenVersion; retain only currently valid metadata so rotation immediately invalidates prior links
+archiveAt Nullable scheduled archive timestamp, calculated by the event lifecycle service
 archivedAt Nullable timestamp
 deletedAt / purgeAt Deletion time and 30-day purge deadline
 createdAt / updatedAt Timestamps
-Notes: Store hashes, not raw access tokens. Rotate/revoke by replacing the hash.
+Notes: Store hashes, not raw access tokens or key material. Every persisted event has exactly one CURRENT invitation token and at most one PREVIOUS invitation token. A PREVIOUS invitation token expires 24 hours after rotation and is rejected at or after validUntil even if its metadata remains stored. A future rotation service must set validUntil to exactly 24 hours after rotation. Key-version revocation invalidates all associated tokens immediately. Gallery token metadata is separate from invitation metadata; gallery rotation immediately invalidates the previous token. archiveAt is persisted as supplied by lifecycle code; this repository layer does not choose or recalculate the local-time archive boundary.
 4.3 eventMembers
 Event membership and pending co-organizer memberships.
 Field Description
@@ -80,9 +82,10 @@ eventId Reference to events._id
 userId Reference to users._id; nullable while pending
 email Normalized verified Google email
 role OWNER | CO_ORGANIZER
-status ACTIVE | PENDING
-createdAt Timestamp
-Notes: Use a unique index for linked (eventId, userId) memberships. Create the Owner membership with the event.
+status ACTIVE | PENDING | REMOVED
+invitedAt / joinedAt / removedAt Relevant invitation and membership timestamps
+createdAt / updatedAt Timestamps
+Notes: Use a unique index for linked (eventId, userId) memberships. Create the Owner membership with the event. Preserve removed records and reactivate the same linked membership record when needed. Pending records may have a null userId and use the normalized verified email.
 4.4 activeEventMemberships
 Atomic lock enforcing one active event per user.
 Field Description
@@ -96,7 +99,7 @@ Birthday Party Management — Database Design V1.0 Page 3
 Field Description
 eventId Reference to events._id
 role OWNER | CO_ORGANIZER
-createdAt Timestamp
+createdAt / updatedAt Timestamps
 Notes: Create/release this record in the same transaction as membership activation, archive or deletion. Re-check availability
 on restore.
 4.5 guestGroups
@@ -210,6 +213,19 @@ sentAt Nullable timestamp
 idempotencyKey Unique deduplication key
 Notes: Use for retry-safe delivery. No application logging collection is included in V1.
 
+4.13 eventCreationIdempotency
+Idempotency records for event creation requests.
+Field Description
+_id MongoDB ID
+ownerId Reference to users._id
+keyHash SHA-256 hash of the raw idempotency key
+requestHash SHA-256 hash of the canonical request representation
+eventId Reference to events._id
+responseSnapshot Sanitized event response snapshot without invitation/gallery URLs or token/security metadata
+createdAt Timestamp
+expiresAt Expiration timestamp
+Notes: Never store the raw idempotency key. TTL cleanup is asynchronous; request handling must enforce logical expiry using expiresAt <= now.
+
 
 ## Page 6
 
@@ -225,13 +241,17 @@ Birthday Party Management — Database Design V1.0 Page 6
 Collection Index
 users Unique { googleSubject: 1 }
 activeEventMemberships Unique { userId: 1 }
-eventMembers Unique linked membership { eventId: 1, userId: 1 }; lookup { email: 1, status: 1 }
+eventMembers Unique linked membership { eventId: 1, userId: 1 }; lookup { email: 1, status: 1 } and { eventId: 1, email: 1 } (email is normalized)
+events Unique invitation token hashes { invitationTokens.hash: 1 } (partial string values; prevents reuse across events; repository enforces per-event token counts); unique gallery token hashes { galleryTokens.hash: 1 } (partial string values)
+eventCreationIdempotency Unique { ownerId: 1, keyHash: 1 }; TTL { expiresAt: 1 }, expireAfterSeconds: 0
 guestGroups { eventId: 1, normalizedFamilyName: 1 } (non-unique)
 tasks { eventId: 1, status: 1, dueAt: 1 }
 expenses { eventId: 1, createdAt: -1 }
 expenseSplits Unique { expenseId: 1, userId: 1 }
 photos { eventId: 1, purpose: 1, createdAt: -1 }
 notifications Unique { idempotencyKey: 1 }; { status: 1, scheduledAt: 1 }
+
+Legacy index note: Previously provisioned databases may retain the old unique `uq_events_gallery_token_hash` index on `galleryTokenHash`. The Phase 2B provisioner does not drop it. Removing it requires a separately approved index migration.
 7. Event lifecycle and retention
  ACTIVE → ARCHIVED: archive seven days after the event date, using the event timezone and a consistent local-time rule.
 Release active membership locks; retain event and photos.
