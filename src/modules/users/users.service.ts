@@ -5,6 +5,10 @@ export async function syncGoogleUserProfile(profile: GoogleUserProfile): Promise
   await upsertGoogleUser(profile);
 }
 
+export function isVerifiedGoogleEmail(emailVerified: unknown): boolean {
+  return emailVerified === true;
+}
+
 export async function getOrganizerProfileByGoogleSubject(
   googleSubject: string,
 ): Promise<OrganizerProfile | null> {

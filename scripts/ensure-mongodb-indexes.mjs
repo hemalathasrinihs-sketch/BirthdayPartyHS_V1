@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { MongoClient } from "mongodb";
+import { auditMembershipEmailCompatibility } from "../src/modules/memberships/membership-email-compatibility.mjs";
 
 if ((!process.env.MONGODB_URI || !process.env.MONGODB_DB) && existsSync(".env.local")) {
   process.loadEnvFile(".env.local");
@@ -72,13 +73,17 @@ const indexDefinitions = [
   },
   {
     collection: "eventMembers",
-    keys: { email: 1, status: 1 },
-    options: { name: "ix_event_members_email_status" },
+    keys: { eventId: 1, email: 1 },
+    options: {
+      unique: true,
+      name: "uq_event_members_event_email",
+      partialFilterExpression: { email: { $type: "string" } },
+    },
   },
   {
     collection: "eventMembers",
-    keys: { eventId: 1, email: 1 },
-    options: { name: "ix_event_members_event_email" },
+    keys: { email: 1, status: 1 },
+    options: { name: "ix_event_members_email_status" },
   },
   {
     collection: "activeEventMemberships",
@@ -92,6 +97,23 @@ const client = new MongoClient(mongoUri);
 try {
   await client.connect();
   const database = client.db(databaseName);
+
+  const records = await database
+    .collection("eventMembers")
+    .find({}, { projection: { _id: 1, eventId: 1, email: 1 } })
+    .toArray();
+  const findings = auditMembershipEmailCompatibility(records);
+  if (findings.length)
+    throw new Error(
+      `Membership email compatibility audit failed; no indexes provisioned: ${JSON.stringify(findings)}`,
+    );
+  console.info(`Read-only membership email audit passed for ${records.length} records.`);
+
+  const existingEmailIndex = (
+    await database.collection("eventMembers").listIndexes().toArray()
+  ).find((index) => index.name === "ix_event_members_event_email");
+  if (existingEmailIndex)
+    await database.collection("eventMembers").dropIndex("ix_event_members_event_email");
 
   for (const definition of indexDefinitions) {
     await database

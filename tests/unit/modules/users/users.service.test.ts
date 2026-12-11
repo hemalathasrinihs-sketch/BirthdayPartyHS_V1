@@ -13,6 +13,7 @@ vi.mock("@/modules/users/users.repository", () => ({
 
 import {
   getOrganizerProfileByGoogleSubject,
+  isVerifiedGoogleEmail,
   syncGoogleUserProfile,
 } from "@/modules/users/users.service";
 import type { GoogleUserProfile, UserDocument } from "@/modules/users/users.types";
@@ -75,5 +76,12 @@ describe("users service", () => {
         profileImage: null,
       }),
     ).rejects.toBe(error);
+  });
+
+  it("accepts only Google's explicit verified-email claim", () => {
+    expect(isVerifiedGoogleEmail(true)).toBe(true);
+    expect(isVerifiedGoogleEmail(false)).toBe(false);
+    expect(isVerifiedGoogleEmail(undefined)).toBe(false);
+    expect(isVerifiedGoogleEmail("true")).toBe(false);
   });
 });

@@ -9,6 +9,11 @@ import {
 } from "@/modules/events/event-creation-idempotency.repository";
 import { findEventById, insertEvent } from "@/modules/events/events.repository";
 import {
+  acceptCoOrganizerInvitation,
+  inviteCoOrganizer,
+  removeCoOrganizer,
+} from "@/modules/memberships/memberships.service";
+import {
   findActiveEventMembershipByUser,
   findEventMemberById,
   findEventMemberByEventAndUser,
@@ -81,6 +86,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     await database
       .collection("activeEventMemberships")
       .deleteMany({ userId: { $in: createdUserIds } });
+    await database.collection("users").deleteMany({ _id: { $in: createdUserIds } });
     await database
       .collection<EventTokenKeyVersionDocument>(EVENT_TOKEN_KEY_VERSIONS_COLLECTION)
       .deleteOne({ _id: tokenKeyVersion });
@@ -127,7 +133,17 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
 
     const eventMemberIndexes = await database.collection("eventMembers").listIndexes().toArray();
     expect(eventMemberIndexes.map((index) => index.name)).toContain("uq_event_members_linked_user");
-    expect(eventMemberIndexes.map((index) => index.name)).toContain("ix_event_members_event_email");
+    expect(eventMemberIndexes.map((index) => index.name)).toContain("uq_event_members_event_email");
+    expect(eventMemberIndexes.map((index) => index.name)).toContain(
+      "ix_event_members_email_status",
+    );
+    expect(
+      eventMemberIndexes.find((index) => index.name === "uq_event_members_event_email"),
+    ).toMatchObject({
+      key: { eventId: 1, email: 1 },
+      unique: true,
+      partialFilterExpression: { email: { $type: "string" } },
+    });
 
     const eventIndexes = await database.collection("events").listIndexes().toArray();
     expect(
@@ -157,6 +173,26 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
       idempotencyIndexes.find((index) => index.name === "ttl_event_creation_idempotency_expires_at")
         ?.expireAfterSeconds,
     ).toBe(0);
+  });
+
+  it("enforces one membership email per event with the partial unique index", async () => {
+    const membershipEventId = new ObjectId();
+    const firstId = new ObjectId();
+    const secondId = new ObjectId();
+    const members = database.collection("eventMembers");
+    await members.insertOne({
+      _id: firstId,
+      eventId: membershipEventId,
+      email: "invitee@example.com",
+    });
+    createdMemberIds.push(firstId);
+    await expect(
+      members.insertOne({
+        _id: secondId,
+        eventId: membershipEventId,
+        email: "invitee@example.com",
+      }),
+    ).rejects.toMatchObject({ code: 11000 });
   });
 
   it("enforces invitation hash uniqueness across event documents", async () => {
@@ -334,7 +370,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     ).rejects.toMatchObject({ code: 11000 });
   });
 
-  it("persists removed membership history and reactivates the same record", async () => {
+  it("preserves a removed membership record for reinvitation", async () => {
     const member = await insertEventMember(database, {
       eventId: new ObjectId(),
       userId: new ObjectId(),
@@ -361,6 +397,184 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
       userId: member.userId,
       status: "ACTIVE",
       removedAt: null,
+    });
+  });
+
+  it("handles invitation acceptance races, removal locks, and reinvitation transactionally", async () => {
+    const ownerId = new ObjectId();
+    const firstInviteeId = new ObjectId();
+    const secondInviteeId = new ObjectId();
+    const ownerSubject = `owner_${randomUUID()}`;
+    const firstSubject = `invitee_a_${randomUUID()}`;
+    const secondSubject = `invitee_b_${randomUUID()}`;
+    const now = new Date();
+    createdUserIds.push(ownerId, firstInviteeId, secondInviteeId);
+    await database.collection("users").insertMany([
+      {
+        _id: ownerId,
+        googleSubject: ownerSubject,
+        email: "membership-owner@example.com",
+        displayName: "Owner",
+        profileImage: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: firstInviteeId,
+        googleSubject: firstSubject,
+        email: "membership-invitee@example.com",
+        displayName: "Invitee A",
+        profileImage: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        _id: secondInviteeId,
+        googleSubject: secondSubject,
+        email: "membership-invitee@example.com",
+        displayName: "Invitee B",
+        profileImage: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ]);
+    const event = await insertEvent(database, {
+      ownerId,
+      childName: "Membership Integration",
+      eventDate: "2027-02-14",
+      timezone: "Asia/Kolkata",
+      theme: "DINOSAUR",
+      status: "ACTIVE",
+      invitationTokens: [currentInvitationToken()],
+      galleryTokens: [currentGalleryToken()],
+      archiveAt: new Date(now.getTime() + 86_400_000),
+    });
+    createdEventIds.push(event._id);
+    const ownerMember = await insertEventMember(database, {
+      eventId: event._id,
+      userId: ownerId,
+      email: "membership-owner@example.com",
+      role: "OWNER",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+    createdMemberIds.push(ownerMember._id);
+    await insertActiveEventMembership(database, {
+      userId: ownerId,
+      eventId: event._id,
+      role: "OWNER",
+    });
+
+    const invitation = await inviteCoOrganizer({
+      eventId: event._id.toHexString(),
+      googleSubject: ownerSubject,
+      email: " MEMBERSHIP-INVITEE@example.com ",
+    });
+    createdMemberIds.push(invitation._id);
+    expect(invitation).toMatchObject({
+      userId: null,
+      status: "PENDING",
+      email: "membership-invitee@example.com",
+    });
+
+    const competing = await Promise.allSettled([
+      acceptCoOrganizerInvitation({
+        eventId: event._id.toHexString(),
+        googleSubject: firstSubject,
+      }),
+      acceptCoOrganizerInvitation({
+        eventId: event._id.toHexString(),
+        googleSubject: secondSubject,
+      }),
+    ]);
+    expect(competing.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(competing.filter((result) => result.status === "rejected")).toHaveLength(1);
+    const accepted = competing.find((result) => result.status === "fulfilled");
+    if (!accepted || accepted.status !== "fulfilled")
+      throw new Error("No invitee accepted the invitation.");
+    const acceptedUserId = accepted.value.userId;
+    if (!(acceptedUserId instanceof ObjectId))
+      throw new Error("Accepted membership has no internal user ID.");
+    const acceptedSubject = acceptedUserId.equals(firstInviteeId) ? firstSubject : secondSubject;
+
+    await expect(
+      acceptCoOrganizerInvitation({
+        eventId: event._id.toHexString(),
+        googleSubject: acceptedSubject,
+      }),
+    ).resolves.toMatchObject({ status: "ACTIVE", userId: acceptedUserId });
+    await removeCoOrganizer({
+      eventId: event._id.toHexString(),
+      googleSubject: ownerSubject,
+      membershipId: invitation._id.toHexString(),
+    });
+    await expect(findEventMemberById(database, invitation._id)).resolves.toMatchObject({
+      status: "REMOVED",
+      userId: acceptedUserId,
+    });
+    await expect(findActiveEventMembershipByUser(database, acceptedUserId)).resolves.toBeNull();
+
+    const reinvited = await inviteCoOrganizer({
+      eventId: event._id.toHexString(),
+      googleSubject: ownerSubject,
+      email: "membership-invitee@example.com",
+    });
+    expect(reinvited._id).toEqual(invitation._id);
+    expect(reinvited).toMatchObject({
+      userId: null,
+      status: "PENDING",
+      joinedAt: null,
+      removedAt: null,
+    });
+
+    const sameUserResults = await Promise.all([
+      acceptCoOrganizerInvitation({
+        eventId: event._id.toHexString(),
+        googleSubject: acceptedSubject,
+      }),
+      acceptCoOrganizerInvitation({
+        eventId: event._id.toHexString(),
+        googleSubject: acceptedSubject,
+      }),
+    ]);
+    expect(sameUserResults).toHaveLength(2);
+    await database
+      .collection("activeEventMemberships")
+      .deleteOne({ userId: acceptedUserId, eventId: event._id });
+    await expect(
+      removeCoOrganizer({
+        eventId: event._id.toHexString(),
+        googleSubject: ownerSubject,
+        membershipId: invitation._id.toHexString(),
+      }),
+    ).rejects.toMatchObject({ code: "MEMBERSHIP_INVARIANT" });
+    await expect(findEventMemberById(database, invitation._id)).resolves.toMatchObject({
+      status: "ACTIVE",
+      userId: acceptedUserId,
+    });
+    await insertActiveEventMembership(database, {
+      userId: acceptedUserId,
+      eventId: event._id,
+      role: "CO_ORGANIZER",
+    });
+    await database
+      .collection("activeEventMemberships")
+      .updateOne({ userId: acceptedUserId, eventId: event._id }, { $set: { role: "OWNER" } });
+    await expect(
+      removeCoOrganizer({
+        eventId: event._id.toHexString(),
+        googleSubject: ownerSubject,
+        membershipId: invitation._id.toHexString(),
+      }),
+    ).rejects.toMatchObject({ code: "MEMBERSHIP_INVARIANT" });
+    await expect(findEventMemberById(database, invitation._id)).resolves.toMatchObject({
+      status: "ACTIVE",
+      userId: acceptedUserId,
+    });
+    await expect(findActiveEventMembershipByUser(database, acceptedUserId)).resolves.toMatchObject({
+      eventId: event._id,
+      role: "OWNER",
     });
   });
 

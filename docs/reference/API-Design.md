@@ -209,14 +209,12 @@ background operation, not a public API call. Archived events retain photos; new 
 GET /api/v1/events/{eventId}/organizers — Event member. Returns organizer memberships with role and status; does not
 expose authentication secrets.
 6.2 Add co-organizer
-POST /api/v1/events/{eventId}/organizers — Owner only. Owner supplies the co-organizer's Google email. If a matching
-account exists, membership can be activated after enforcing the active-event rule; otherwise create PENDING
-membership by email and activate on first sign-in with matching verified Google email.
+POST /api/v1/events/{eventId}/organizers — Owner only. Owner supplies the co-organizer's Google email. Create or reuse a PENDING membership by normalized email without looking up or linking a user account. Google sign-in alone does not accept the invitation; the invitee must explicitly accept while signed in with a verified matching Google email. Acceptance activates the membership and acquires the active-event lock transactionally. Phase 2C does not send invitation email.
 {
   "email": "co.organizer@example.com"
 }
 Response: 201 Created with membershipId, masked/normalized email as appropriate, role=CO_ORGANIZER and
-status=ACTIVE or PENDING. If the invited person already belongs to another active event, return 409.
+status=PENDING. Acceptance returns 409 if the invitee already belongs to another active event and leaves the invitation pending. Repeated pending invitations reuse the record; reinvitation after removal reuses the record and clears the old user ID and membership timestamps.
 6.3 Remove co-organizer
 DELETE /api/v1/events/{eventId}/organizers/{membershipId} — Owner only. Removes the co-organizer's active
 membership and releases their active-event lock. Owner membership cannot be removed through this route.
@@ -363,8 +361,8 @@ Area Validation / rule
 Event date Valid date; timezone must be a supported IANA timezone identifier.
 Event lifecycle ACTIVE, ARCHIVED, DELETED transitions are server-controlled.
 Active membership A user can have only one active event membership across Owner and Co-organizer roles.
-Co-organizer Only Owner can add/remove co-organizers; pending email membership activates on matching verified
-Google sign-in.
+Co-organizer Only Owner can add/remove co-organizers; an invitee with a matching verified Google email must explicitly
+accept before pending membership activates.
 RSVP One record per family per event; duplicate submission updates the record.
 RSVP cutoff Guest changes stop when the event begins.
 Tasks Status must be TODO, IN_PROGRESS or COMPLETED; claim must be atomic.

@@ -86,18 +86,21 @@ tasks or settings.
 2.1 One active event per user
 A user may participate in only one active event at a time, whether as Owner or Co-organizer. The restriction applies across
 roles. When the event is archived, active membership is released and the user may participate in another active event.
-If an owner tries to add a co-organizer who is already participating in another active event, reject the addition with a clear
-message. Do not automatically archive the existing event or remove the user's existing membership.
+When a co-organizer accepts an invitation, reject activation with a clear message if that person is already participating in
+another active event. Keep the invitation pending. Do not automatically archive the existing event or remove the user's
+existing membership.
 
 
 ## Page 4
 
 Children's Birthday Party Management - SDD V1.0 Page 4
 2.2 Co-organizer provisioning
-The owner enters the co-organizer's Google account email. If the account exists, link the membership after checking the
-active-event rule. Otherwise create a pending membership by normalized email. When the person first signs in with a
-matching verified Google email, activate the membership without a separate acceptance step. Recheck the
-one-active-event rule during activation. If it fails, notify the owner.
+The owner enters the co-organizer's Google account email. Normalize it and create a pending membership without looking up
+or linking a user account. Google sign-in alone does not activate the membership. A signed-in user with a verified Google
+email matching the pending invitation must explicitly accept it. On acceptance, link the internal user ID and acquire the
+active-event lock in one transaction. If the user already belongs to another active event, leave the invitation pending.
+Reinvitation after removal reuses the same event/email membership and clears its old user ID and membership timestamps.
+Phase 2C does not send invitation email; delivery is outside this phase.
 
 
 ## Page 5
@@ -472,7 +475,7 @@ Gallery controls Confirm gallery-link rotation/revocation and independent galler
 Photo processing Decide whether V1 creates thumbnails or serves originals initially.
 Upload limits Set max file size, allowed formats and per-event upload limits.
 RSVP matching Define family matching and organizer correction/merge workflow.
-Pending co-organizer conflict Define UX if pending co-organizer signs in but has another active event.
+Pending co-organizer conflict Acceptance returns 409 ACTIVE_EVENT_CONFLICT and leaves the invitation pending if the invitee already has another active event membership.
 Amplify compatibility Confirm Next.js version/features supported by selected Amplify configuration.
 Auth.js session Confirm JWT versus database-backed session strategy.
 15.1 Confirmed assumptions

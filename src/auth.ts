@@ -1,6 +1,6 @@
 import NextAuth from "next-auth";
 import Google from "next-auth/providers/google";
-import { syncGoogleUserProfile } from "@/modules/users/users.service";
+import { isVerifiedGoogleEmail, syncGoogleUserProfile } from "@/modules/users/users.service";
 
 export const { handlers, auth, signIn, signOut } = NextAuth({
   providers: [Google],
@@ -12,7 +12,7 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
       }
 
       const googleProfile = profile as { email_verified?: boolean } | undefined;
-      if (googleProfile?.email_verified !== true) return false;
+      if (!isVerifiedGoogleEmail(googleProfile?.email_verified)) return false;
 
       await syncGoogleUserProfile({
         googleSubject: account.providerAccountId,

@@ -28,7 +28,7 @@ backend. Use MongoDB transactions for multi-document rules that must remain cons
 Collection Purpose
 users Organizer identity and profile linked to Google identity.
 events Birthday event details, lifecycle and hashed access tokens.
-eventMembers Owner/co-organizer membership, including pending and removed membership history.
+eventMembers Owner/co-organizer membership, including pending and removed states.
 activeEventMemberships Enforces one active event per organizer.
 eventCreationIdempotency Prevents duplicate event creation requests.
 guestGroups Family-level RSVP records.
@@ -85,7 +85,7 @@ role OWNER | CO_ORGANIZER
 status ACTIVE | PENDING | REMOVED
 invitedAt / joinedAt / removedAt Relevant invitation and membership timestamps
 createdAt / updatedAt Timestamps
-Notes: Use a unique index for linked (eventId, userId) memberships. Create the Owner membership with the event. Preserve removed records and reactivate the same linked membership record when needed. Pending records may have a null userId and use the normalized verified email.
+Notes: Use unique indexes for linked (eventId, userId) memberships and normalized (eventId, email) memberships where email is a string. Create the Owner membership with the event. Preserve removed records. Pending records have a null userId and normalized verified email. Sign-in alone does not activate a pending membership; explicit acceptance links the internal user ID. Reinvitation reuses the same event/email record, clears userId, joinedAt and removedAt, and updates invitedAt. MVP 1 does not keep a membershipHistory array. Phase 2C does not send invitation email.
 4.4 activeEventMemberships
 Atomic lock enforcing one active event per user.
 Field Description
@@ -233,7 +233,7 @@ Birthday Party Management — Database Design V1.0 Page 6
 5. Relationships
  users → events: a user may own multiple events over time.
  events → eventMembers: one Owner and zero or more Co-organizers.
- users → eventMembers: membership history over time; only one activeEventMemberships record per user.
+ users → eventMembers: linked membership records; only one activeEventMemberships record per user.
  events → guestGroups, tasks, expenses, returnGifts, scheduleItems, photos and notifications: one-to-many.
  expenses → expenseSplits: one expense has multiple organizer split records.
  expenseSplits → users: each split belongs to one organizer.
@@ -241,7 +241,7 @@ Birthday Party Management — Database Design V1.0 Page 6
 Collection Index
 users Unique { googleSubject: 1 }
 activeEventMemberships Unique { userId: 1 }
-eventMembers Unique linked membership { eventId: 1, userId: 1 }; lookup { email: 1, status: 1 } and { eventId: 1, email: 1 } (email is normalized)
+eventMembers Unique linked membership { eventId: 1, userId: 1 }; unique normalized membership email { eventId: 1, email: 1 } (partial on string email); lookup { email: 1, status: 1 }
 events Unique invitation token hashes { invitationTokens.hash: 1 } (partial string values; prevents reuse across events; repository enforces per-event token counts); unique gallery token hashes { galleryTokens.hash: 1 } (partial string values)
 eventCreationIdempotency Unique { ownerId: 1, keyHash: 1 }; TTL { expiresAt: 1 }, expireAfterSeconds: 0
 guestGroups { eventId: 1, normalizedFamilyName: 1 } (non-unique)

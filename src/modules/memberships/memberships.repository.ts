@@ -1,5 +1,6 @@
 import { ObjectId, type ClientSession, type Db, type Filter } from "mongodb";
 import { z } from "zod";
+import { normalizedMembershipEmailSchema } from "@/modules/memberships/memberships.schemas";
 
 export type EventMemberRole = "OWNER" | "CO_ORGANIZER";
 export type EventMemberStatus = "ACTIVE" | "PENDING" | "REMOVED";
@@ -28,7 +29,7 @@ export type ActiveEventMembershipDocument = {
 };
 
 const objectIdSchema = z.instanceof(ObjectId);
-const normalizedEmailSchema = z.string().trim().toLowerCase().pipe(z.email());
+const normalizedEmailSchema = normalizedMembershipEmailSchema;
 
 function assertMember(document: Omit<EventMemberDocument, "_id">): void {
   objectIdSchema.parse(document.eventId);
@@ -85,6 +86,21 @@ export async function findEventMemberByEventAndUser(
   return database
     .collection<EventMemberDocument>("eventMembers")
     .findOne({ eventId, userId }, session ? { session } : {});
+}
+
+export async function findEventMembersByEventAndEmail(
+  database: Db,
+  eventId: ObjectId,
+  email: string,
+  session?: ClientSession,
+): Promise<EventMemberDocument[]> {
+  objectIdSchema.parse(eventId);
+  const normalizedEmail = normalizedEmailSchema.parse(email);
+  return database
+    .collection<EventMemberDocument>("eventMembers")
+    .find({ eventId, email: normalizedEmail }, session ? { session } : {})
+    .limit(2)
+    .toArray();
 }
 
 export async function findEventMembersByEvent(
@@ -207,6 +223,19 @@ export async function findActiveEventMembershipByUser(
     .findOne({ userId }, session ? { session } : {});
 }
 
+export async function findActiveEventMembershipsByUser(
+  database: Db,
+  userId: ObjectId,
+  session?: ClientSession,
+): Promise<ActiveEventMembershipDocument[]> {
+  objectIdSchema.parse(userId);
+  return database
+    .collection<ActiveEventMembershipDocument>("activeEventMemberships")
+    .find({ userId }, session ? { session } : {})
+    .limit(2)
+    .toArray();
+}
+
 export async function deleteActiveEventMembershipByUser(
   database: Db,
   userId: ObjectId,
@@ -216,5 +245,22 @@ export async function deleteActiveEventMembershipByUser(
   const result = await database
     .collection<ActiveEventMembershipDocument>("activeEventMemberships")
     .deleteOne({ userId }, session ? { session } : {});
+  return result.deletedCount === 1;
+}
+
+export async function deleteActiveEventMembershipByUserAndEvent(
+  database: Db,
+  userId: ObjectId,
+  eventId: ObjectId,
+  role: EventMemberRole,
+  session?: ClientSession,
+): Promise<boolean> {
+  objectIdSchema.parse(userId);
+  objectIdSchema.parse(eventId);
+  if (role !== "OWNER" && role !== "CO_ORGANIZER")
+    throw new Error("Invalid active event membership role.");
+  const result = await database
+    .collection<ActiveEventMembershipDocument>("activeEventMemberships")
+    .deleteOne({ userId, eventId, role }, session ? { session } : {});
   return result.deletedCount === 1;
 }

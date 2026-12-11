@@ -6,7 +6,7 @@ This register records items left open by the SDD, Database Design, and API Desig
 
 - Decide whether guests can upload gallery photos before archival. The SDD/database model imply guest uploads, while the API upload routes currently require organizer membership.
 - Define whether an Owner may delete an active event or only an archived event; define the restored status and active-membership lock behavior.
-- Resolved: `eventMembers` retains removed records and reactivates the same linked membership record; see Database Design section 4.3.
+- Resolved for Phase 2C: sign-in does not activate a pending co-organizer membership; a verified matching Google email and explicit acceptance are required. Reinvitation reuses the event/email membership record and clears old active identity/timestamps. MVP 1 does not maintain a membershipHistory array or send invitation email.
 - Define RSVP matching/upsert behavior for approximate family-name matches, concurrent repeat submissions, and organizer correction/merge/separation.
 - Clarify how an unverified guest safely retrieves or updates only their family RSVP through the shared invitation link, while retaining the no-verification requirement.
 - Decide whether essential organizer-notice emails are included in V1 and align the notification type model across the documents.
