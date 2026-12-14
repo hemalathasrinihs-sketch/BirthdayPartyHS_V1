@@ -209,6 +209,20 @@ export async function findEventsByOwner(
   return cursor.toArray();
 }
 
+export async function findEventsByIds(
+  database: Db,
+  eventIds: ObjectId[],
+): Promise<EventDocument[]> {
+  eventIds.forEach((eventId) => {
+    if (!(eventId instanceof ObjectId)) throw new Error("Invalid event ID.");
+  });
+  if (eventIds.length === 0) return [];
+  return database
+    .collection<EventDocument>("events")
+    .find({ _id: { $in: eventIds } })
+    .toArray();
+}
+
 export async function findEventsDueForArchive(
   database: Db,
   now: Date,

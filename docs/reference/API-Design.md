@@ -128,6 +128,11 @@ activating a co-organizer membership must atomically acquire the user's active-e
 The following catalogue is the proposed V1 endpoint surface. Event-scoped endpoints use /events/{eventId}. Public guest
 routes use invitation/gallery tokens and must not expose organizer-only data.
 
+The organizer dashboard currently loads its event listing through a server-side Events Service projection after resolving
+the Auth.js Google subject to the internal user ID. It does not add a separate dashboard REST endpoint. The browser uses
+the existing `POST /api/v1/events/{eventId}/restore` route for Owner restoration; the route and service remain the source
+of authorization, recovery-window and active-event-conflict decisions.
+
 
 ## Page 4
 

@@ -115,6 +115,29 @@ export async function findEventMembersByEvent(
     .toArray();
 }
 
+export async function findActiveEventMembersByUser(
+  database: Db,
+  userId: ObjectId,
+): Promise<EventMemberDocument[]> {
+  objectIdSchema.parse(userId);
+  return database
+    .collection<EventMemberDocument>("eventMembers")
+    .find({ userId, status: "ACTIVE" })
+    .toArray();
+}
+
+export async function findActiveEventMembersByEvents(
+  database: Db,
+  eventIds: ObjectId[],
+): Promise<EventMemberDocument[]> {
+  eventIds.forEach((eventId) => objectIdSchema.parse(eventId));
+  if (eventIds.length === 0) return [];
+  return database
+    .collection<EventMemberDocument>("eventMembers")
+    .find({ eventId: { $in: eventIds }, status: "ACTIVE" })
+    .toArray();
+}
+
 export async function updateEventMember(
   database: Db,
   memberId: ObjectId,

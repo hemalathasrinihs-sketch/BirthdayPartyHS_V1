@@ -22,7 +22,7 @@ This register records items left open by the SDD, Database Design, and API Desig
 - Decide whether archived events can be reopened or edited.
 - Resolved for Phase 2D restoration: before `archiveAt`, restore as ACTIVE and atomically reacquire all organizer locks; at or after `archiveAt`, restore as ARCHIVED without locks. Any conflicting organizer lock causes `409 ACTIVE_EVENT_CONFLICT`; no memberships or locks are partially restored.
 - Physical deletion after the 30-day recovery period remains separate scheduled work; Phase 2D enforces the recovery cutoff but does not purge MongoDB records or object storage.
-- Deleted-event dashboard visibility and restore confirmation remain UI decisions outside Phase 2D.
+- Resolved for Phase 2E: authenticated organizers see their active and archived events with their role; deleted events and restoration controls are Owner-only. The dashboard reuses the Phase 2D restore API and does not duplicate lifecycle rules. Task, RSVP, budget and return-gift summaries remain future integrations until those modules provide persisted data.
 - Set file size limits and allowed formats for organizer photos, guest photos, and receipts.
 - Resolved for Phase 2D link management: Owner may rotate links; invitation tokens retain the prior token for 24 hours, while gallery rotation immediately invalidates the previous token. Token verification checks the uncached key-version registry and fails closed. Independent link disablement remains open.
 - Decide backup retention and any S3 versioning separately from the 30-day soft-delete window.

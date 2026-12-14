@@ -138,6 +138,7 @@ Email Provider not selected Deliver essential invitation and reminder emails.
 The UI and backend share one codebase and deployment. There is no separately operated Express server, Kubernetes
 cluster, microservice fleet, Kafka, RabbitMQ or Redis cache. MongoDB Atlas and S3 are managed services. Lambda is
 used only for scheduled work.
+
 3.2 Hosting note
 AWS Amplify Hosting is the current V1 hosting choice. Confirm the selected Next.js version and required features are
 supported by the chosen Amplify configuration before implementation. If not, revisit hosting explicitly rather than silently
@@ -169,6 +170,17 @@ src/
     expenses, return-gifts, schedule, photos, notifications)
   lib/ (mongodb, s3, validation, permissions)
   worker/ (scheduled-jobs)
+
+4.2 Organizer dashboard
+The authenticated organizer dashboard is a server-rendered view of the signed-in user's event memberships. Resolve the
+Auth.js Google subject through the Users Service and use the internal MongoDB user ID for membership queries. Show active
+and archived events separately with event-owned timezone/date information and the organizer's role. Navigation links to
+the event, archived and Owner-only recently-deleted sections. Event cards show the date/countdown, timezone, theme, venue
+when present, status, role and available active organizer details. Archived cards are read-only. Deleted event cards show
+the recovery time and an Owner-only restore action; expired restores are disabled. The dashboard calls the existing
+Owner-only restore API; lifecycle and active-event conflict rules remain in the Events Service. Dashboard summaries for
+tasks, RSVPs, budgets and return gifts are deferred until those modules provide real data. The dashboard creates no new
+collections.
 
 
 ## Page 7

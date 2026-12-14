@@ -10,7 +10,7 @@ export default function HomePage() {
         A little more joy in planning a big day.
       </h1>
       <p className="mt-6 max-w-xl text-lg leading-8 text-stone-600">
-        The party planning workspace is being prepared. Sign in with Google to continue.
+        Sign in to see your events, check the countdown and manage your organizer workspace.
       </p>
       <Link
         className="mt-8 w-fit rounded-lg bg-orange-700 px-5 py-3 font-semibold text-white hover:bg-orange-800"

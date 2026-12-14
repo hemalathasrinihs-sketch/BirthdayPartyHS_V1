@@ -8,6 +8,7 @@ import {
   insertEventCreationIdempotencyRecord,
 } from "@/modules/events/event-creation-idempotency.repository";
 import { findEventById, insertEvent } from "@/modules/events/events.repository";
+import { getOrganizerDashboard } from "@/modules/events/dashboard.service";
 import {
   archiveEventIfDue,
   deleteEvent,
@@ -927,6 +928,68 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     await expect(findActiveEventMembershipByUser(database, coOrganizer.id)).resolves.toMatchObject({
       eventId: otherEvent._id,
     });
+  });
+
+  it("lists an Owner's active, archived, and recoverable deleted events", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("dashboard_owner", now);
+    const deletedEvent = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    await deleteEvent(
+      { eventId: deletedEvent._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const activeEvent = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    const archivedEvent = await createLifecycleEvent(owner, {
+      status: "ARCHIVED",
+      archiveAt: new Date(now.getTime() - 60 * 60 * 1000),
+      now,
+    });
+
+    const dashboard = await getOrganizerDashboard(owner.subject, now);
+    expect(dashboard.activeEvents.map((event) => event.id)).toContain(
+      activeEvent._id.toHexString(),
+    );
+    expect(dashboard.archivedEvents.map((event) => event.id)).toContain(
+      archivedEvent._id.toHexString(),
+    );
+    expect(dashboard.deletedEvents).toMatchObject([
+      { id: deletedEvent._id.toHexString(), role: "OWNER", canRestore: true },
+    ]);
+  });
+
+  it("does not expose a deleted event in a Co-organizer dashboard", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("dashboard_co_owner", now);
+    const coOrganizer = await createOrganizer("dashboard_co_member", now);
+    const deletedEvent = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      coOrganizer,
+      now,
+    });
+    await deleteEvent(
+      { eventId: deletedEvent._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const archivedOwner = await createOrganizer("dashboard_archived_owner", now);
+    const archivedEvent = await createLifecycleEvent(archivedOwner, {
+      status: "ARCHIVED",
+      archiveAt: new Date(now.getTime() - 60 * 60 * 1000),
+      coOrganizer,
+      now,
+    });
+
+    const dashboard = await getOrganizerDashboard(coOrganizer.subject, now);
+    expect(dashboard.canSeeDeletedEvents).toBe(false);
+    expect(dashboard.deletedEvents).toHaveLength(0);
+    expect(dashboard.archivedEvents.map((event) => event.id)).toContain(
+      archivedEvent._id.toHexString(),
+    );
   });
 
   it("rotates invitation and gallery links using hashes, grace windows, and immediate gallery invalidation", async () => {

@@ -8,3 +8,9 @@ test("public homepage links to organizer sign-in", async ({ page }) => {
     "/sign-in",
   );
 });
+
+test("unauthenticated organizers are redirected away from the dashboard", async ({ page }) => {
+  await page.goto("/dashboard");
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByRole("heading", { name: "Organizer sign in" })).toBeVisible();
+});
