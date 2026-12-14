@@ -58,3 +58,16 @@ export const eventCreationResponseSnapshotSchema = z.strictObject({
     status: z.literal("ACTIVE"),
   }),
 });
+
+export const lifecycleEventResponseSchema = z.strictObject({
+  status: z.enum(["ACTIVE", "ARCHIVED", "DELETED"]),
+  deletedAt: z.iso.datetime().nullable(),
+  purgeAt: z.iso.datetime().nullable(),
+});
+
+export const invitationLinkResponseSchema = z.strictObject({
+  url: z.url(),
+  previousValidUntil: z.iso.datetime().nullable(),
+});
+
+export const galleryLinkResponseSchema = z.strictObject({ url: z.url() });

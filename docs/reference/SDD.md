@@ -326,9 +326,10 @@ organizer-only and must never be exposed through public gallery endpoints.
 Children's Birthday Party Management - SDD V1.0 Page 11
 9. Event lifecycle and deletion
 9.1 Automatic archiving
-Automatically archive an event seven days after its event date, using the event's configured timezone. The exact boundary
-(for example, midnight at the start of the eighth calendar day) must be applied consistently and confirmed in acceptance
-testing.
+Automatically archive an event at 00:00 at the start of the seventh calendar day after its event date, using the
+event's configured timezone. For example, an event dated January 15 archives at January 22 00:00 local time. Resolve
+local midnight across daylight-saving transitions; when midnight is skipped, use the first valid instant at or after it.
+Access and authorization checks treat `archiveAt <= now` as archived even if the scheduled job has not run.
  Set status to ARCHIVED and record archivedAt.
  Release active-event membership locks for owner and co-organizers.
  Disable guest RSVP updates and new guest photo uploads.
@@ -336,12 +337,18 @@ testing.
  Keep gallery viewing and downloads available through the existing gallery link.
  Retain event records, photos and receipts until owner deletion.
 9.2 Owner deletion and 30-day recovery
-Only the Event Owner can request event deletion. The event enters a soft-deleted state, is hidden from normal dashboards,
-and guest RSVP/upload actions are disabled. The owner can restore it during the 30-day recovery period. Co-organizers
+Only the Event Owner can request deletion of an ACTIVE or ARCHIVED event. The event enters a soft-deleted state, is
+hidden from normal dashboards, and guest RSVP/upload actions are disabled. Deletion releases active-event locks and
+updates lifecycle fields in one transaction. The owner can restore it during the 30-day recovery period. Co-organizers
 cannot delete or restore it.
+Restore to ACTIVE when `now < archiveAt`; atomically reacquire a lock for every active organizer. If any organizer has a
+lock for another active event, return `409 ACTIVE_EVENT_CONFLICT` and leave the event deleted with no restored locks.
+Restore to ARCHIVED when `now >= archiveAt`; do not reacquire active-event locks. Repeated and concurrent deletion or
+restoration requests must be idempotent and transactionally consistent.
 After 30 days, a scheduled purge permanently removes event-related MongoDB records and S3 objects. Purge must be
 retryable and idempotent because database and object-storage deletion are separate operations. Track progress until all
-known objects and records are handled.
+known objects and records are handled. Phase 2D enforces the restore cutoff but does not implement physical purge or S3
+cleanup; those require a separate scheduled cleanup implementation after object storage is introduced.
 9.3 Backups
 The 30-day window is the application's soft-delete recovery period. MongoDB backups and any S3 versioned/backup copies
 may retain data beyond that period. Do not promise immediate erasure from backups until backup expiry and deletion
@@ -399,6 +406,9 @@ Errors Do not expose stack traces, secrets, object keys or private event data.
 Because guests are not verified, possession of the invitation link grants RSVP capability. Possession of the gallery link
 grants photo-view/download capability. Use high-entropy, unguessable tokens, separate invitation/gallery tokens, support
 rotation/revocation, and explain link-sharing implications.
+Phase 2D stores token hashes only. Invitation rotation keeps one previous token valid for 24 hours; gallery rotation
+immediately invalidates the previous token. Every verification checks the versioned key registry with an uncached
+primary/majority read and fails closed for revoked or unknown versions or registry errors. Only the Owner can rotate links.
 11.2 Application logs and audit logs
 Application logging is explicitly excluded from V1. Do not add CloudWatch Logs, application log retention or log-based
 alarms as V1 requirements. Audit logging is a separate concept and has not yet been decided; do not assume it is included
@@ -467,11 +477,13 @@ Topic Current status / decision needed
 Email provider Email is in V1 for invitations and reminders; provider is not selected. Amazon SES is not selected.
 Email schedule Define exact reminder timing, frequency, time zone, resend limits and preferences.
 Audit logs Not decided. Application logs are excluded.
-Archive boundary Seven days after event date selected; confirm exact local-time boundary.
+Archive boundary Resolved: 00:00 at the start of the seventh calendar day after the event date in the event timezone.
 Archived event editing Decide whether an archived event can be reopened or its date changed.
+Deletion and restoration Resolved: Owner may delete active or archived events; restore by `archiveAt` state, and return 409 if any active organizer lock conflicts.
+Invitation/gallery link rotation Resolved: invitation previous token valid for 24 hours; gallery rotation invalidates the prior token immediately.
 Deleted-event UI Define where owner sees deleted events and how restore is confirmed.
 Backup retention Define MongoDB backup duration and S3 versioning/backup separately from soft-delete.
-Gallery controls Confirm gallery-link rotation/revocation and independent gallery disablement.
+Gallery controls Link rotation is implemented in Phase 2D; independent gallery-link disablement remains open.
 Photo processing Decide whether V1 creates thumbnails or serves originals initially.
 Upload limits Set max file size, allowed formats and per-event upload limits.
 RSVP matching Define family matching and organizer correction/merge workflow.

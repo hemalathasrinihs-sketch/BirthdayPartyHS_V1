@@ -236,6 +236,18 @@ export async function findActiveEventMembershipsByUser(
     .toArray();
 }
 
+export async function findActiveEventMembershipsByEvent(
+  database: Db,
+  eventId: ObjectId,
+  session?: ClientSession,
+): Promise<ActiveEventMembershipDocument[]> {
+  objectIdSchema.parse(eventId);
+  return database
+    .collection<ActiveEventMembershipDocument>("activeEventMemberships")
+    .find({ eventId }, session ? { session } : {})
+    .toArray();
+}
+
 export async function deleteActiveEventMembershipByUser(
   database: Db,
   userId: ObjectId,
@@ -263,4 +275,16 @@ export async function deleteActiveEventMembershipByUserAndEvent(
     .collection<ActiveEventMembershipDocument>("activeEventMemberships")
     .deleteOne({ userId, eventId, role }, session ? { session } : {});
   return result.deletedCount === 1;
+}
+
+export async function deleteActiveEventMembershipsByEvent(
+  database: Db,
+  eventId: ObjectId,
+  session?: ClientSession,
+): Promise<number> {
+  objectIdSchema.parse(eventId);
+  const result = await database
+    .collection<ActiveEventMembershipDocument>("activeEventMemberships")
+    .deleteMany({ eventId }, session ? { session } : {});
+  return result.deletedCount;
 }

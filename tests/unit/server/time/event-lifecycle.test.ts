@@ -41,6 +41,12 @@ describe("event lifecycle time calculations", () => {
     );
   });
 
+  it("archives at midnight at the start of the seventh day after the event date", () => {
+    const archiveAt = getEventArchiveAt("2027-01-15", "Asia/Kolkata");
+    expect(getLocalDate(archiveAt, "Asia/Kolkata")).toBe("2027-01-22");
+    expect(archiveAt.toISOString()).toBe("2027-01-21T18:30:00.000Z");
+  });
+
   it("chooses the earlier occurrence of an ambiguous local midnight", () => {
     expect(
       getFirstInstantAtOrAfterLocalMidnight("2020-11-01", "America/Havana").toISOString(),
@@ -63,5 +69,11 @@ describe("event lifecycle time calculations", () => {
     const archiveAt = new Date("2027-02-20T18:30:00.000Z");
     expect(hasReachedArchiveAt(archiveAt, new Date("2027-02-20T18:29:59.999Z"))).toBe(false);
     expect(hasReachedArchiveAt(archiveAt, archiveAt)).toBe(true);
+  });
+
+  it("treats an invalid archive instant as an invalid lifecycle value", () => {
+    expect(() => hasReachedArchiveAt(new Date(Number.NaN), new Date())).toThrow(
+      "Invalid lifecycle instant.",
+    );
   });
 });

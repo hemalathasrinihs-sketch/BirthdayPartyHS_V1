@@ -69,11 +69,11 @@ venue Embedded venueName, address, contactPerson, contactPhone, directionsUrl
 status ACTIVE | ARCHIVED | DELETED
 invitationTokens Array of invitation token metadata: hash, keyVersion, tokenVersion, status (CURRENT | PREVIOUS), and validUntil for PREVIOUS tokens
 galleryTokens Array of separate gallery token metadata: hash, keyVersion and tokenVersion; retain only currently valid metadata so rotation immediately invalidates prior links
-archiveAt Nullable scheduled archive timestamp, calculated by the event lifecycle service
+archiveAt Scheduled archive timestamp, calculated from eventDate and timezone by the event lifecycle service
 archivedAt Nullable timestamp
 deletedAt / purgeAt Deletion time and 30-day purge deadline
 createdAt / updatedAt Timestamps
-Notes: Store hashes, not raw access tokens or key material. Every persisted event has exactly one CURRENT invitation token and at most one PREVIOUS invitation token. A PREVIOUS invitation token expires 24 hours after rotation and is rejected at or after validUntil even if its metadata remains stored. A future rotation service must set validUntil to exactly 24 hours after rotation. Key-version revocation invalidates all associated tokens immediately. Gallery token metadata is separate from invitation metadata; gallery rotation immediately invalidates the previous token. archiveAt is persisted as supplied by lifecycle code; this repository layer does not choose or recalculate the local-time archive boundary.
+Notes: Store hashes, not raw access tokens or key material. Every persisted event has exactly one CURRENT invitation token and at most one PREVIOUS invitation token. A PREVIOUS invitation token expires 24 hours after rotation and is rejected at or after validUntil even if its metadata remains stored. Rotation sets validUntil to exactly 24 hours after rotation. Key-version revocation invalidates all associated tokens immediately. Gallery token metadata is separate from invitation metadata; gallery rotation immediately invalidates the previous token. The repository derives archiveAt from eventDate and timezone for new events and recalculates it when an active event's date or timezone changes.
 4.3 eventMembers
 Event membership and pending co-organizer memberships.
 Field Description
@@ -100,8 +100,9 @@ Field Description
 eventId Reference to events._id
 role OWNER | CO_ORGANIZER
 createdAt / updatedAt Timestamps
-Notes: Create/release this record in the same transaction as membership activation, archive or deletion. Re-check availability
-on restore.
+Notes: Create/release this record in the same transaction as membership activation, archive or deletion. Restore locks only
+when state-based restoration selects ACTIVE; check all organizers before inserting any lock and rely on the unique userId
+index to protect concurrent restores.
 4.5 guestGroups
 One RSVP record per family.
 Field Description
@@ -240,7 +241,7 @@ Birthday Party Management — Database Design V1.0 Page 6
 6. Recommended indexes
 Collection Index
 users Unique { googleSubject: 1 }
-activeEventMemberships Unique { userId: 1 }
+activeEventMemberships Unique { userId: 1 }; non-unique { eventId: 1 } for transactional archive/deletion lock release.
 eventMembers Unique linked membership { eventId: 1, userId: 1 }; unique normalized membership email { eventId: 1, email: 1 } (partial on string email); lookup { email: 1, status: 1 }
 events Unique invitation token hashes { invitationTokens.hash: 1 } (partial string values; prevents reuse across events; repository enforces per-event token counts); unique gallery token hashes { galleryTokens.hash: 1 } (partial string values)
 eventCreationIdempotency Unique { ownerId: 1, keyHash: 1 }; TTL { expiresAt: 1 }, expireAfterSeconds: 0
@@ -254,12 +255,11 @@ notifications Unique { idempotencyKey: 1 }; { status: 1, scheduledAt: 1 }
 Legacy index note: Previously provisioned databases may retain the old unique `uq_events_gallery_token_hash` index on `galleryTokenHash`. The Phase 2B provisioner does not drop it. Removing it requires a separately approved index migration.
 7. Event lifecycle and retention
  ACTIVE → ARCHIVED: archive seven days after the event date, using the event timezone and a consistent local-time rule.
-Release active membership locks; retain event and photos.
- ARCHIVED → DELETED: Owner requests deletion. Set status DELETED and purgeAt to 30 days later. Keep data during
+Release active membership locks; retain event and photos. The archive boundary is 00:00 at the start of the seventh calendar day after the event date in the event timezone (January 15 → January 22 00:00). Treat `archiveAt <= now` as archived during access checks even if the scheduled job has not run.
+ ACTIVE or ARCHIVED → DELETED: Owner requests soft deletion. Set status DELETED and purgeAt to 30 days later. Keep data during
 recovery period.
  DELETED → permanent purge: after 30 days, delete MongoDB event-related records and corresponding S3 objects.
- Restore: re-check the one-active-event rule for every organizer. Never silently remove another active membership to make
-restore succeed.
+Restore before `archiveAt` to ACTIVE and atomically reacquire locks for all active organizers. If any organizer has a lock for another active event, return `409 ACTIVE_EVENT_CONFLICT` and roll back the restore. At or after `archiveAt`, restore to ARCHIVED without locks. The 30-day recovery window expires at `purgeAt`.
  Individual photo deletion: Owner may delete a gallery photo even after archive. Remove S3 original and thumbnail, then
 MongoDB metadata.
 8. Security and access rules
@@ -293,7 +293,7 @@ assumed.
  Select an email provider; none is selected for V1.
  Set upload size limits and allowed MIME types for guest photos, organizer photos and receipts.
  Define receipt-file deletion behavior and the exact expense settlement workflow.
- Define the exact local-time boundary for automatic archive on the seventh day after the event date.
+ Archive boundary resolved: 00:00 at the start of the seventh calendar day after the event date, in the configured timezone.
 12. V1 exclusions
 No application logs or application-log collection; no CloudWatch application-log alarms; no email/password organizer login; no
 guest accounts or OTP; no automated WhatsApp Business messaging; no vendor payment integration; no microservices,

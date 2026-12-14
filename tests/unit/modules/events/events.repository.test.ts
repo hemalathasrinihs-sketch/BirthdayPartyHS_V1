@@ -67,6 +67,14 @@ describe("event repository", () => {
     expect(insertOne).toHaveBeenCalledWith(event, { session });
   });
 
+  it("derives archiveAt from the seventh calendar day in the event timezone", async () => {
+    const { database, insertOne } = createDatabase();
+    const eventWithoutArchiveAt = { ...createEventInput(), archiveAt: null };
+    const event = await insertEvent(database, eventWithoutArchiveAt);
+    expect(event.archiveAt?.toISOString()).toBe("2027-02-20T18:30:00.000Z");
+    expect(insertOne).toHaveBeenCalledWith(event, {});
+  });
+
   it("requires exactly one current token and rejects multiple previous tokens or missing expiry", async () => {
     const { database, insertOne } = createDatabase();
     const previous: InvitationTokenDocument = {
@@ -171,9 +179,15 @@ describe("event repository", () => {
   });
 
   it("updates only supplied persistence fields and returns false for a missing record", async () => {
-    const { database, updateOne } = createDatabase();
+    const { database, updateOne, findOne } = createDatabase();
     const session = {} as never;
     const now = new Date("2026-12-10T00:00:00.000Z");
+    findOne.mockResolvedValue({
+      ...createEventInput(),
+      _id: eventId,
+      createdAt: now,
+      updatedAt: now,
+    } as EventDocument);
 
     await expect(
       updateEvent(database, eventId.toHexString(), { theme: "SPACE" }, session, now),
@@ -185,6 +199,31 @@ describe("event repository", () => {
     );
     await expect(updateEvent(database, eventId.toHexString(), {})).rejects.toThrow(
       "At least one event field is required.",
+    );
+  });
+
+  it("recalculates archiveAt when an active event date or timezone changes", async () => {
+    const { database, updateOne, findOne } = createDatabase();
+    const now = new Date("2026-12-10T00:00:00.000Z");
+    findOne.mockResolvedValue({
+      ...createEventInput(),
+      _id: eventId,
+      createdAt: now,
+      updatedAt: now,
+    } as EventDocument);
+    await expect(
+      updateEvent(database, eventId.toHexString(), { eventDate: "2027-01-15" }, undefined, now),
+    ).resolves.toBe(true);
+    expect(updateOne).toHaveBeenCalledWith(
+      { _id: eventId },
+      {
+        $set: {
+          eventDate: "2027-01-15",
+          archiveAt: new Date("2027-01-21T18:30:00.000Z"),
+          updatedAt: now,
+        },
+      },
+      {},
     );
   });
 });

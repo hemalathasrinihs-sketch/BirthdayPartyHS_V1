@@ -1,6 +1,6 @@
 import { ObjectId, type ClientSession, type Db } from "mongodb";
 import { eventIdSchema } from "@/modules/events/events.schemas";
-import { isDateOnlyString, isIanaTimeZone } from "@/server/time/event-lifecycle";
+import { getEventArchiveAt, isDateOnlyString, isIanaTimeZone } from "@/server/time/event-lifecycle";
 import type {
   EventDocument,
   EventStatus,
@@ -160,6 +160,7 @@ export async function insertEvent(
   if (!Number.isFinite(now.getTime())) throw new Error("Invalid event creation timestamp.");
   const document: EventDocument = {
     ...input,
+    archiveAt: input.archiveAt ?? getEventArchiveAt(input.eventDate, input.timezone),
     _id: new ObjectId(),
     createdAt: now,
     updatedAt: input.updatedAt ?? now,
@@ -208,6 +209,62 @@ export async function findEventsByOwner(
   return cursor.toArray();
 }
 
+export async function findEventsDueForArchive(
+  database: Db,
+  now: Date,
+  limit = 100,
+): Promise<EventDocument[]> {
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid archive scan timestamp.");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 1000)
+    throw new Error("Invalid archive scan batch size.");
+  return database
+    .collection<EventDocument>("events")
+    .find({ status: "ACTIVE", archiveAt: { $type: "date", $lte: now } })
+    .sort({ archiveAt: 1, _id: 1 })
+    .limit(limit)
+    .toArray();
+}
+
+export async function updateEventIfStatus(
+  database: Db,
+  eventId: string,
+  expectedStatus: EventStatus,
+  update: EventUpdate,
+  session?: ClientSession,
+  now = new Date(),
+): Promise<boolean> {
+  assertObjectIdString(eventId);
+  if (!(["ACTIVE", "ARCHIVED", "DELETED"] as string[]).includes(expectedStatus))
+    throw new Error("Invalid expected event status.");
+  assertEventUpdate(update);
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid event update timestamp.");
+  const existing = await database
+    .collection<EventDocument>("events")
+    .findOne({ _id: new ObjectId(eventId), status: expectedStatus }, session ? { session } : {});
+  if (!existing) return false;
+  const normalizedUpdate =
+    update.archiveAt === undefined &&
+    (update.eventDate !== undefined || update.timezone !== undefined) &&
+    existing.status === "ACTIVE"
+      ? {
+          ...update,
+          archiveAt: getEventArchiveAt(
+            update.eventDate ?? existing.eventDate,
+            update.timezone ?? existing.timezone,
+          ),
+        }
+      : update;
+  assertEventUpdate(normalizedUpdate);
+  const result = await database
+    .collection<EventDocument>("events")
+    .updateOne(
+      { _id: new ObjectId(eventId), status: expectedStatus },
+      { $set: { ...normalizedUpdate, updatedAt: now } },
+      session ? { session } : {},
+    );
+  return result.matchedCount === 1;
+}
+
 export async function updateEvent(
   database: Db,
   eventId: string,
@@ -218,11 +275,28 @@ export async function updateEvent(
   assertObjectIdString(eventId);
   assertEventUpdate(update);
   if (!Number.isFinite(now.getTime())) throw new Error("Invalid event update timestamp.");
+  const existing = await database
+    .collection<EventDocument>("events")
+    .findOne({ _id: new ObjectId(eventId) }, session ? { session } : {});
+  if (!existing) return false;
+  const normalizedUpdate =
+    update.archiveAt === undefined &&
+    (update.eventDate !== undefined || update.timezone !== undefined) &&
+    existing.status === "ACTIVE"
+      ? {
+          ...update,
+          archiveAt: getEventArchiveAt(
+            update.eventDate ?? existing.eventDate,
+            update.timezone ?? existing.timezone,
+          ),
+        }
+      : update;
+  assertEventUpdate(normalizedUpdate);
   const result = await database
     .collection<EventDocument>("events")
     .updateOne(
       { _id: new ObjectId(eventId) },
-      { $set: { ...update, updatedAt: now } },
+      { $set: { ...normalizedUpdate, updatedAt: now } },
       session ? { session } : {},
     );
   return result.matchedCount === 1;

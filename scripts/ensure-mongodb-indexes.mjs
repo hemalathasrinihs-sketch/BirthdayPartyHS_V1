@@ -90,6 +90,11 @@ const indexDefinitions = [
     keys: { userId: 1 },
     options: { unique: true, name: "uq_active_event_memberships_user" },
   },
+  {
+    collection: "activeEventMemberships",
+    keys: { eventId: 1 },
+    options: { name: "ix_active_event_memberships_event" },
+  },
 ];
 
 const client = new MongoClient(mongoUri);

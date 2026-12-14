@@ -140,6 +140,8 @@ Events PATCH /events/{eventId} Event member; Owner-only fields
 restricted
 Events DELETE /events/{eventId} Owner
 Events POST /events/{eventId}/restore Owner; recovery window
+Events POST /events/{eventId}/invitation-link Owner; rotate and return new share URL
+Events POST /events/{eventId}/gallery-link Owner; rotate and return new share URL
 Organizers GET /events/{eventId}/organizers Event member
 Organizers POST /events/{eventId}/organizers Owner
 Organizers DELETE /events/{eventId}/organizers/{membershipId} Owner
@@ -199,11 +201,25 @@ separately checked. Event status and lifecycle timestamps are server-managed.
 }
 5.3 Delete and restore event
 DELETE /api/v1/events/{eventId} — Owner only. Performs a soft delete, sets status=DELETED, deletedAt and purgeAt.
-Event is recoverable for 30 days. This is not immediate physical deletion.
+Owner may delete ACTIVE or ARCHIVED events. The operation releases event locks and updates lifecycle data in one
+transaction. The event is recoverable for 30 days; repeated deletion does not extend the recovery deadline. This is not
+immediate physical deletion.
 POST /api/v1/events/{eventId}/restore — Owner only, within the recovery period. Re-checks the one-active-event rule for
-all event organizers before restoring. Returns 409 if any organizer already belongs to another active event.
-Completed events are automatically archived seven days after the event date using the event's timezone. Archive is a
-background operation, not a public API call. Archived events retain photos; new uploads are disabled.
+all active event organizers when restoring as ACTIVE. Returns 409 `ACTIVE_EVENT_CONFLICT` if any organizer already
+belongs to another active event; no membership or lock changes are committed. Restore as ACTIVE when `now < archiveAt`
+and as ARCHIVED when `now >= archiveAt`. ARCHIVED restoration does not reacquire locks.
+Events archive at 00:00 at the start of the seventh calendar day after the event date in its timezone. The scheduled job
+archives events and releases locks. Access checks enforce `archiveAt <= now` even if the job has not run. Archived events
+retain photos; new uploads are disabled.
+
+POST /api/v1/events/{eventId}/invitation-link — Owner only. Rotates the invitation link and returns the new share URL
+once in `data.url`, with the former token's `previousValidUntil` when applicable. The former current token remains valid
+for 24 hours; any older previous token is removed.
+POST /api/v1/events/{eventId}/gallery-link — Owner only. Rotates the gallery link and returns the new share URL once;
+the prior token is invalid immediately.
+Store token hashes only. Link responses never include hashes, key versions, or internal token metadata. Every verification
+checks token status, hash, expiry, and key-version registry state using an uncached primary/majority read. Registry errors,
+revoked versions, and unknown versions fail closed.
 6. Organizer APIs
 6.1 List organizers
 GET /api/v1/events/{eventId}/organizers — Event member. Returns organizer memberships with role and status; does not
@@ -245,7 +261,7 @@ guest list.
 PATCH /api/v1/public/invitations/{token}/rsvp — Updates that family RSVP until the event begins. Family-name matching
 is approximate, not identity verification; organizers need a way to correct duplicate or mistaken family records.
 Public RSVP endpoints must be rate-limited. Store only a hash of the high-entropy invitation token. Token
-rotation/revocation should invalidate the old link.
+rotation invalidates the old link according to the 24-hour invitation grace period and immediate gallery-link rotation rules in section 5.3.
 8. Task APIs
 Method / endpoint Purpose
 GET /events/{eventId}/tasks List event tasks; support status and due-date filters.

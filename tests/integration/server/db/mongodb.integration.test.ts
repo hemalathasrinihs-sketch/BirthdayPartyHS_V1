@@ -9,6 +9,15 @@ import {
 } from "@/modules/events/event-creation-idempotency.repository";
 import { findEventById, insertEvent } from "@/modules/events/events.repository";
 import {
+  archiveEventIfDue,
+  deleteEvent,
+  restoreEvent,
+  rotateGalleryLink,
+  rotateInvitationLink,
+  verifyGalleryToken,
+  verifyInvitationToken,
+} from "@/modules/events/events.service";
+import {
   acceptCoOrganizerInvitation,
   inviteCoOrganizer,
   removeCoOrganizer,
@@ -36,14 +45,19 @@ import { getMongoIntegrationTestConfiguration } from "../../../../scripts/mongod
 const integrationConfiguration = getMongoIntegrationTestConfiguration(process.env);
 const collectionName = `transaction_probe_${randomUUID().replaceAll("-", "")}`;
 const tokenKeyVersion = `it_${randomUUID().replaceAll("-", "")}`;
+const rotationTokenKeyVersion = `rotation_${randomUUID().replaceAll("-", "")}`;
 const integrationKeyring = parseEventTokenKeyring(
-  JSON.stringify({ [tokenKeyVersion]: Buffer.alloc(32, 31).toString("base64url") }),
+  JSON.stringify({
+    [tokenKeyVersion]: Buffer.alloc(32, 31).toString("base64url"),
+    [rotationTokenKeyVersion]: Buffer.alloc(32, 32).toString("base64url"),
+  }),
   tokenKeyVersion,
 );
 const createdEventIds: ObjectId[] = [];
 const createdMemberIds: ObjectId[] = [];
 const createdIdempotencyIds: ObjectId[] = [];
 const createdUserIds: ObjectId[] = [];
+let database: Db;
 
 function currentInvitationToken(hash = createHash("sha256").update(randomUUID()).digest("hex")) {
   return { hash, keyVersion: "v1", tokenVersion: 1, status: "CURRENT" as const };
@@ -53,9 +67,89 @@ function currentGalleryToken(hash = createHash("sha256").update(randomUUID()).di
   return { hash, keyVersion: "v1", tokenVersion: 1 };
 }
 
-describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integration", () => {
-  let database: Db;
+async function createOrganizer(label: string, now = new Date()) {
+  const id = new ObjectId();
+  const subject = `${label}_${randomUUID()}`;
+  const email = `${label}_${randomUUID()}@example.com`;
+  createdUserIds.push(id);
+  await database.collection("users").insertOne({
+    _id: id,
+    googleSubject: subject,
+    email,
+    displayName: label,
+    profileImage: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return { id, subject, email };
+}
 
+async function createLifecycleEvent(
+  owner: { id: ObjectId; email: string },
+  options: {
+    status?: "ACTIVE" | "ARCHIVED";
+    archiveAt: Date;
+    coOrganizer?: { id: ObjectId; email: string };
+    now?: Date;
+  },
+) {
+  const now = options.now ?? new Date();
+  const status = options.status ?? "ACTIVE";
+  const event = await insertEvent(database, {
+    ownerId: owner.id,
+    childName: "Lifecycle Integration",
+    eventDate: "2027-01-15",
+    timezone: "Asia/Kolkata",
+    theme: "DINOSAUR",
+    status,
+    invitationTokens: [currentInvitationToken()],
+    galleryTokens: [currentGalleryToken()],
+    archiveAt: options.archiveAt,
+    archivedAt: status === "ARCHIVED" ? now : null,
+  });
+  createdEventIds.push(event._id);
+  const ownerMember = await insertEventMember(database, {
+    eventId: event._id,
+    userId: owner.id,
+    email: owner.email,
+    role: "OWNER",
+    status: "ACTIVE",
+    createdAt: now,
+    updatedAt: now,
+  });
+  createdMemberIds.push(ownerMember._id);
+  if (status === "ACTIVE") {
+    await insertActiveEventMembership(database, {
+      userId: owner.id,
+      eventId: event._id,
+      role: "OWNER",
+      createdAt: now,
+    });
+  }
+  if (options.coOrganizer) {
+    const coMember = await insertEventMember(database, {
+      eventId: event._id,
+      userId: options.coOrganizer.id,
+      email: options.coOrganizer.email,
+      role: "CO_ORGANIZER",
+      status: "ACTIVE",
+      createdAt: now,
+      updatedAt: now,
+    });
+    createdMemberIds.push(coMember._id);
+    if (status === "ACTIVE") {
+      await insertActiveEventMembership(database, {
+        userId: options.coOrganizer.id,
+        eventId: event._id,
+        role: "CO_ORGANIZER",
+        createdAt: now,
+      });
+    }
+  }
+  return event;
+}
+
+describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integration", () => {
   beforeAll(async () => {
     if (!integrationConfiguration.enabled) {
       throw new Error("MongoDB integration tests require explicit opt-in and valid test settings.");
@@ -69,6 +163,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     process.env.APP_BASE_URL ??= "http://localhost:3000";
     process.env.EVENT_TOKEN_KEYRING = JSON.stringify({
       [tokenKeyVersion]: Buffer.alloc(32, 31).toString("base64url"),
+      [rotationTokenKeyVersion]: Buffer.alloc(32, 32).toString("base64url"),
     });
     process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = tokenKeyVersion;
 
@@ -90,6 +185,9 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     await database
       .collection<EventTokenKeyVersionDocument>(EVENT_TOKEN_KEY_VERSIONS_COLLECTION)
       .deleteOne({ _id: tokenKeyVersion });
+    await database
+      .collection<EventTokenKeyVersionDocument>(EVENT_TOKEN_KEY_VERSIONS_COLLECTION)
+      .deleteOne({ _id: rotationTokenKeyVersion });
   });
 
   it("commits writes and rolls back failures through the transaction helper", async () => {
@@ -130,6 +228,11 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     );
 
     expect(activeUserIndex?.unique).toBe(true);
+    const eventMembershipIndex = activeMembershipIndexes.find(
+      (index) => index.name === "ix_active_event_memberships_event",
+    );
+    expect(eventMembershipIndex?.key).toEqual({ eventId: 1 });
+    expect(eventMembershipIndex?.unique).not.toBe(true);
 
     const eventMemberIndexes = await database.collection("eventMembers").listIndexes().toArray();
     expect(eventMemberIndexes.map((index) => index.name)).toContain("uq_event_members_linked_user");
@@ -635,6 +738,355 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     await expect(
       verifyEventToken(database, integrationKeyring, token.token, previousMetadata),
     ).resolves.toBe(false);
+  });
+
+  it("archives at the inclusive deadline and releases every organizer lock idempotently", async () => {
+    const now = new Date(Date.now() + 10_000);
+    const owner = await createOrganizer("archive_owner", now);
+    const coOrganizer = await createOrganizer("archive_co", now);
+    const event = await createLifecycleEvent(owner, { archiveAt: now, coOrganizer, now });
+    await expect(
+      archiveEventIfDue(event._id.toHexString(), new Date(now.getTime() - 1)),
+    ).resolves.toBe(false);
+    await expect(archiveEventIfDue(event._id.toHexString(), now)).resolves.toBe(true);
+    await expect(findEventById(database, event._id.toHexString())).resolves.toMatchObject({
+      status: "ARCHIVED",
+      archivedAt: now,
+    });
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(0);
+    await expect(archiveEventIfDue(event._id.toHexString(), now)).resolves.toBe(false);
+  });
+
+  it("soft-deletes active events, releases locks, and keeps deletion retries idempotent", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("delete_owner", now);
+    const coOrganizer = await createOrganizer("delete_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60_000),
+      coOrganizer,
+      now,
+    });
+    const deleted = await deleteEvent(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    expect(deleted.status).toBe("DELETED");
+    expect(deleted.purgeAt?.getTime()).toBe(now.getTime() + 30 * 24 * 60 * 60 * 1000);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(0);
+    await expect(
+      database.collection("eventMembers").countDocuments({ eventId: event._id, status: "ACTIVE" }),
+    ).resolves.toBe(2);
+    const repeated = await deleteEvent(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      new Date(now.getTime() + 1_000),
+    );
+    expect(repeated.deletedAt).toEqual(deleted.deletedAt);
+    expect(repeated.purgeAt).toEqual(deleted.purgeAt);
+  });
+
+  it("denies co-organizer deletion and rolls back when required active locks are missing", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("protected_delete_owner", now);
+    const coOrganizer = await createOrganizer("protected_delete_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60_000),
+      coOrganizer,
+      now,
+    });
+    await expect(
+      deleteEvent({ eventId: event._id.toHexString(), googleSubject: coOrganizer.subject }, now),
+    ).rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
+    await database.collection("activeEventMemberships").deleteOne({ userId: owner.id });
+    await expect(
+      deleteEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now),
+    ).rejects.toMatchObject({ code: "ACTIVE_MEMBERSHIP_INVARIANT" });
+    await expect(findEventById(database, event._id.toHexString())).resolves.toMatchObject({
+      status: "ACTIVE",
+    });
+    await expect(findActiveEventMembershipByUser(database, coOrganizer.id)).resolves.toMatchObject({
+      eventId: event._id,
+    });
+  });
+
+  it("soft-deletes archived events without acquiring or retaining locks", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("archived_delete_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      status: "ARCHIVED",
+      archiveAt: new Date(now.getTime() - 60_000),
+      now,
+    });
+    const deleted = await deleteEvent(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    expect(deleted.status).toBe("DELETED");
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(0);
+    await expect(
+      database.collection("eventMembers").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(1);
+  });
+
+  it("restores an active event with all organizer locks and handles concurrent retries", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("restore_owner", now);
+    const coOrganizer = await createOrganizer("restore_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      coOrganizer,
+      now,
+    });
+    await deleteEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now);
+    const restoreInput = { eventId: event._id.toHexString(), googleSubject: owner.subject };
+    const results = await Promise.all([
+      restoreEvent(restoreInput, new Date(now.getTime() + 1_000)),
+      restoreEvent(restoreInput, new Date(now.getTime() + 1_000)),
+    ]);
+    expect(results.map((result) => result.status)).toEqual(["ACTIVE", "ACTIVE"]);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(2);
+  });
+
+  it("rejects restoration after 30 days and leaves the event deleted", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("expired_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 24 * 60 * 60 * 1000),
+      now,
+    });
+    await deleteEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now);
+    await expect(
+      restoreEvent(
+        { eventId: event._id.toHexString(), googleSubject: owner.subject },
+        new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000),
+      ),
+    ).rejects.toMatchObject({ code: "RESTORE_WINDOW_EXPIRED" });
+    await expect(findEventById(database, event._id.toHexString())).resolves.toMatchObject({
+      status: "DELETED",
+    });
+  });
+
+  it("restores past-deadline events as archived without reacquiring locks", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("archived_restore_owner", now);
+    const coOrganizer = await createOrganizer("archived_restore_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() - 1),
+      coOrganizer,
+      now,
+    });
+    await deleteEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now);
+    const restored = await restoreEvent(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    expect(restored.status).toBe("ARCHIVED");
+    expect(restored.archivedAt).toEqual(now);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(0);
+  });
+
+  it("rejects restoration when an organizer has another active event without partial changes", async () => {
+    const now = new Date();
+    const owner = await createOrganizer("conflict_restore_owner", now);
+    const coOrganizer = await createOrganizer("conflict_restore_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      coOrganizer,
+      now,
+    });
+    await deleteEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now);
+    const otherOwner = await createOrganizer("conflict_other_owner", now);
+    const otherEvent = await createLifecycleEvent(otherOwner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    await insertActiveEventMembership(database, {
+      userId: coOrganizer.id,
+      eventId: otherEvent._id,
+      role: "CO_ORGANIZER",
+      createdAt: now,
+    });
+    await expect(
+      restoreEvent({ eventId: event._id.toHexString(), googleSubject: owner.subject }, now),
+    ).rejects.toMatchObject({ code: "ACTIVE_EVENT_CONFLICT" });
+    await expect(findEventById(database, event._id.toHexString())).resolves.toMatchObject({
+      status: "DELETED",
+    });
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+    ).resolves.toBe(0);
+    await expect(findActiveEventMembershipByUser(database, coOrganizer.id)).resolves.toMatchObject({
+      eventId: otherEvent._id,
+    });
+  });
+
+  it("rotates invitation and gallery links using hashes, grace windows, and immediate gallery invalidation", async () => {
+    process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = rotationTokenKeyVersion;
+    await registerEventTokenKeyVersion(database, rotationTokenKeyVersion);
+    const now = new Date();
+    const owner = await createOrganizer("link_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    const firstInvitation = await rotateInvitationLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const firstInvitationToken = new URL(firstInvitation.url).pathname.split("/")[5];
+    if (!firstInvitationToken) throw new Error("Invitation link token was not returned.");
+    const secondInvitation = await rotateInvitationLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const secondInvitationToken = new URL(secondInvitation.url).pathname.split("/")[5];
+    if (!secondInvitationToken) throw new Error("Rotated invitation token was not returned.");
+    expect(firstInvitation.previousValidUntil).toEqual(
+      new Date(now.getTime() + 24 * 60 * 60 * 1000),
+    );
+    await expect(verifyInvitationToken(firstInvitationToken, now)).resolves.toMatchObject({
+      event: { _id: event._id },
+    });
+    await expect(
+      verifyInvitationToken(firstInvitationToken, new Date(now.getTime() + 24 * 60 * 60 * 1000)),
+    ).resolves.toBeNull();
+    await expect(verifyInvitationToken(secondInvitationToken, now)).resolves.toMatchObject({
+      event: { _id: event._id },
+    });
+
+    const firstGallery = await rotateGalleryLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const firstGalleryToken = new URL(firstGallery.url).pathname.split("/")[5];
+    if (!firstGalleryToken) throw new Error("Gallery link token was not returned.");
+    const secondGallery = await rotateGalleryLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const secondGalleryToken = new URL(secondGallery.url).pathname.split("/")[5];
+    if (!secondGalleryToken) throw new Error("Rotated gallery token was not returned.");
+    await expect(verifyGalleryToken(firstGalleryToken, now)).resolves.toBeNull();
+    await expect(verifyGalleryToken(secondGalleryToken, now)).resolves.toMatchObject({
+      event: { _id: event._id },
+    });
+    const stored = await findEventById(database, event._id.toHexString());
+    for (const token of [
+      firstInvitationToken,
+      secondInvitationToken,
+      firstGalleryToken,
+      secondGalleryToken,
+    ]) {
+      expect(JSON.stringify(stored)).not.toContain(token);
+    }
+  });
+
+  it("rotates a gallery link independently and immediately invalidates the prior link", async () => {
+    process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = rotationTokenKeyVersion;
+    await registerEventTokenKeyVersion(database, rotationTokenKeyVersion);
+    const now = new Date();
+    const owner = await createOrganizer("independent_gallery_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+
+    const first = await rotateGalleryLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const firstToken = new URL(first.url).pathname.split("/")[5];
+    if (!firstToken) throw new Error("Gallery link token was not returned.");
+    await expect(verifyGalleryToken(firstToken, now)).resolves.toMatchObject({
+      event: { _id: event._id },
+    });
+
+    const second = await rotateGalleryLink(
+      { eventId: event._id.toHexString(), googleSubject: owner.subject },
+      now,
+    );
+    const secondToken = new URL(second.url).pathname.split("/")[5];
+    if (!secondToken) throw new Error("Rotated gallery link token was not returned.");
+    await expect(verifyGalleryToken(firstToken, now)).resolves.toBeNull();
+    await expect(verifyGalleryToken(secondToken, now)).resolves.toMatchObject({
+      event: { _id: event._id },
+    });
+  });
+
+  it("persists only fields allowed by the invitation and gallery token schemas", async () => {
+    process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = rotationTokenKeyVersion;
+    await registerEventTokenKeyVersion(database, rotationTokenKeyVersion);
+    const now = new Date();
+    const owner = await createOrganizer("token_schema_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    const input = { eventId: event._id.toHexString(), googleSubject: owner.subject };
+
+    await rotateInvitationLink(input, now);
+    await rotateGalleryLink(input, now);
+
+    const stored = await findEventById(database, event._id.toHexString());
+    expect(stored?.invitationTokens.length).toBeGreaterThan(0);
+    for (const token of stored!.invitationTokens) {
+      expect(Object.keys(token).sort()).toEqual(
+        ["hash", "keyVersion", "status", "tokenVersion", "validUntil"].sort(),
+      );
+    }
+    expect(stored?.galleryTokens).toHaveLength(1);
+    expect(Object.keys(stored!.galleryTokens[0]).sort()).toEqual(
+      ["hash", "keyVersion", "tokenVersion"].sort(),
+    );
+  });
+
+  it("serializes concurrent invitation-link rotations without duplicate token versions", async () => {
+    process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = rotationTokenKeyVersion;
+    await registerEventTokenKeyVersion(database, rotationTokenKeyVersion);
+    const now = new Date();
+    const owner = await createOrganizer("concurrent_link_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      now,
+    });
+    const input = { eventId: event._id.toHexString(), googleSubject: owner.subject };
+    const links = await Promise.all([
+      rotateInvitationLink(input, now),
+      rotateInvitationLink(input, now),
+    ]);
+    expect(links).toHaveLength(2);
+    const stored = await findEventById(database, event._id.toHexString());
+    expect(stored?.invitationTokens.filter((token) => token.status === "CURRENT")).toHaveLength(1);
+    expect(stored?.invitationTokens.filter((token) => token.status === "PREVIOUS")).toHaveLength(1);
+    expect(new Set(stored?.invitationTokens.map((token) => token.tokenVersion)).size).toBe(2);
+  });
+
+  it("does not allow co-organizers to rotate either secure event link", async () => {
+    process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = rotationTokenKeyVersion;
+    const now = new Date();
+    const owner = await createOrganizer("link_permission_owner", now);
+    const coOrganizer = await createOrganizer("link_permission_co", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date(now.getTime() + 60 * 60 * 1000),
+      coOrganizer,
+      now,
+    });
+    const input = { eventId: event._id.toHexString(), googleSubject: coOrganizer.subject };
+    await expect(rotateInvitationLink(input, now)).rejects.toMatchObject({
+      code: "EVENT_NOT_FOUND",
+    });
+    await expect(rotateGalleryLink(input, now)).rejects.toMatchObject({
+      code: "EVENT_NOT_FOUND",
+    });
   });
 
   it("commits and rolls back repository writes inside transactions", async () => {

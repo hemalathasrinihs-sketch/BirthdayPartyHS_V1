@@ -5,7 +5,7 @@ This register records items left open by the SDD, Database Design, and API Desig
 ## Product and API behavior
 
 - Decide whether guests can upload gallery photos before archival. The SDD/database model imply guest uploads, while the API upload routes currently require organizer membership.
-- Define whether an Owner may delete an active event or only an archived event; define the restored status and active-membership lock behavior.
+- Resolved for Phase 2D: the Owner may soft-delete ACTIVE and ARCHIVED events. Deletion releases event locks transactionally and is recoverable for 30 days. Restoration to ACTIVE requires every organizer to be free of another active-event lock; otherwise return `409 ACTIVE_EVENT_CONFLICT` and leave the event deleted.
 - Resolved for Phase 2C: sign-in does not activate a pending co-organizer membership; a verified matching Google email and explicit acceptance are required. Reinvitation reuses the event/email membership record and clears old active identity/timestamps. MVP 1 does not maintain a membershipHistory array or send invitation email.
 - Define RSVP matching/upsert behavior for approximate family-name matches, concurrent repeat submissions, and organizer correction/merge/separation.
 - Clarify how an unverified guest safely retrieves or updates only their family RSVP through the shared invitation link, while retaining the no-verification requirement.
@@ -18,11 +18,13 @@ This register records items left open by the SDD, Database Design, and API Desig
 
 ## Lifecycle, files, and operations
 
-- Confirm the exact local-time archive boundary seven days after the event date.
+- Resolved for Phase 2D: archive at 00:00 at the start of the seventh calendar day after the event date in the event timezone (for example, January 15 archives at January 22 00:00). Access checks treat `archiveAt <= now` as archived even before the scheduled job runs.
 - Decide whether archived events can be reopened or edited.
-- Define deleted-event dashboard visibility and restore confirmation.
+- Resolved for Phase 2D restoration: before `archiveAt`, restore as ACTIVE and atomically reacquire all organizer locks; at or after `archiveAt`, restore as ARCHIVED without locks. Any conflicting organizer lock causes `409 ACTIVE_EVENT_CONFLICT`; no memberships or locks are partially restored.
+- Physical deletion after the 30-day recovery period remains separate scheduled work; Phase 2D enforces the recovery cutoff but does not purge MongoDB records or object storage.
+- Deleted-event dashboard visibility and restore confirmation remain UI decisions outside Phase 2D.
 - Set file size limits and allowed formats for organizer photos, guest photos, and receipts.
-- Decide gallery-link rotation/revocation/disablement and whether V1 generates thumbnails.
+- Resolved for Phase 2D link management: Owner may rotate links; invitation tokens retain the prior token for 24 hours, while gallery rotation immediately invalidates the previous token. Token verification checks the uncached key-version registry and fails closed. Independent link disablement remains open.
 - Decide backup retention and any S3 versioning separately from the 30-day soft-delete window.
 - Choose rate-limiting controls for public RSVP, gallery, and upload-intent endpoints.
 - Confirm the MongoDB Atlas tier supports the required multi-document transactions.
