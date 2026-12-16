@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { EVENT_THEME_IDS } from "@/modules/events/event-themes";
 import { isDateOnlyString, isIanaTimeZone } from "@/server/time/event-lifecycle";
 
 export const eventIdSchema = z.string().regex(/^[a-f\d]{24}$/i, "Expected a MongoDB ObjectId.");
@@ -21,11 +22,13 @@ export const eventVenueSchema = z.strictObject({
   contactPhone: z.string().trim().min(1).optional(),
 });
 
+export const eventThemeSchema = z.enum(EVENT_THEME_IDS);
+
 export const createEventSchema = z.strictObject({
   childName: z.string().trim().min(1),
   eventDate: eventDateSchema,
   timezone: eventTimeZoneSchema,
-  theme: z.string().trim().min(1),
+  theme: eventThemeSchema,
   venue: eventVenueSchema.optional(),
 });
 
@@ -34,7 +37,7 @@ export const eventPatchSchema = z
     childName: z.string().trim().min(1).optional(),
     eventDate: eventDateSchema.optional(),
     timezone: eventTimeZoneSchema.optional(),
-    theme: z.string().trim().min(1).optional(),
+    theme: eventThemeSchema.optional(),
     venue: eventVenueSchema.partial().optional(),
   })
   .refine((patch) => Object.keys(patch).length > 0, "At least one event field is required.");
@@ -53,7 +56,7 @@ export const eventCreationResponseSnapshotSchema = z.strictObject({
     childName: z.string().min(1),
     eventDate: eventDateSchema,
     timezone: eventTimeZoneSchema,
-    theme: z.string().min(1),
+    theme: eventThemeSchema,
     venue: eventVenueSchema.optional(),
     status: z.literal("ACTIVE"),
   }),

@@ -13,7 +13,7 @@ describe("event contracts", () => {
       childName: "Aarav",
       eventDate: "2027-02-14",
       timezone: "Asia/Kolkata",
-      theme: "DINOSAUR",
+      theme: "superhero",
       venue: {
         name: "Community Hall",
         contactName: "Venue Manager",
@@ -30,6 +30,47 @@ describe("event contracts", () => {
       address: "Coimbatore",
       contactPhone: "+91 1234567890",
     });
+  });
+
+  it("accepts only the four stable predefined theme IDs", () => {
+    for (const theme of ["superhero", "princess", "jungle_safari", "space_adventure"]) {
+      expect(
+        createEventSchema.safeParse({
+          childName: "Aarav",
+          eventDate: "2099-02-14",
+          timezone: "Asia/Kolkata",
+          theme,
+        }).success,
+      ).toBe(true);
+    }
+    expect(
+      createEventSchema.safeParse({
+        childName: "Aarav",
+        eventDate: "2099-02-14",
+        timezone: "Asia/Kolkata",
+        theme: "My Custom Theme",
+      }).success,
+    ).toBe(false);
+    expect(
+      createEventSchema.safeParse({
+        childName: "Aarav",
+        eventDate: "2099-02-14",
+        timezone: "Asia/Kolkata",
+        theme: "superhero",
+        ownerId: "untrusted-user-id",
+      }).success,
+    ).toBe(false);
+  });
+
+  it("keeps archive-time eligibility out of structural request validation", () => {
+    expect(
+      createEventSchema.safeParse({
+        childName: "Aarav",
+        eventDate: "2000-01-01",
+        timezone: "Asia/Kolkata",
+        theme: "superhero",
+      }).success,
+    ).toBe(true);
   });
 
   it("maps venue API and storage field names in both directions", () => {
@@ -60,7 +101,7 @@ describe("event contracts", () => {
           childName: "Aarav",
           eventDate,
           timezone: "Asia/Kolkata",
-          theme: "DINOSAUR",
+          theme: "superhero",
         }).success,
       ).toBe(false);
     },
@@ -72,7 +113,7 @@ describe("event contracts", () => {
         childName: "Aarav",
         eventDate: "2027-02-14",
         timezone: "Mars/Olympus",
-        theme: "DINOSAUR",
+        theme: "superhero",
       }).success,
     ).toBe(false);
     expect(
@@ -80,7 +121,7 @@ describe("event contracts", () => {
         childName: "Aarav",
         eventDate: "2027-02-14",
         timezone: "Asia/Kolkata",
-        theme: "DINOSAUR",
+        theme: "superhero",
         status: "ARCHIVED",
       }).success,
     ).toBe(false);
@@ -92,14 +133,15 @@ describe("event contracts", () => {
         childName: "Aarav",
         eventDate: "2027-02-14",
         timezone: "Asia/Kolkata",
-        theme: "DINOSAUR",
+        theme: "superhero",
         venue: { mapsUrl: "javascript:alert(1)" },
       }).success,
     ).toBe(false);
   });
 
   it("allows only non-empty ordinary fields in event patches", () => {
-    expect(eventPatchSchema.safeParse({ theme: "SPACE" }).success).toBe(true);
+    expect(eventPatchSchema.safeParse({ theme: "space_adventure" }).success).toBe(true);
+    expect(eventPatchSchema.safeParse({ theme: "SPACE" }).success).toBe(false);
     expect(eventPatchSchema.safeParse({}).success).toBe(false);
     expect(eventPatchSchema.safeParse({ status: "DELETED" }).success).toBe(false);
   });

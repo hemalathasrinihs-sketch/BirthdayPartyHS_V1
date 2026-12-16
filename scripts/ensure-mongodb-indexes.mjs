@@ -103,6 +103,14 @@ try {
   await client.connect();
   const database = client.db(databaseName);
 
+  for (const collection of new Set(indexDefinitions.map((definition) => definition.collection))) {
+    try {
+      await database.createCollection(collection);
+    } catch (error) {
+      if (error?.code !== 48 && error?.codeName !== "NamespaceExists") throw error;
+    }
+  }
+
   const records = await database
     .collection("eventMembers")
     .find({}, { projection: { _id: 1, eventId: 1, email: 1 } })
@@ -117,8 +125,13 @@ try {
   const existingEmailIndex = (
     await database.collection("eventMembers").listIndexes().toArray()
   ).find((index) => index.name === "ix_event_members_event_email");
-  if (existingEmailIndex)
-    await database.collection("eventMembers").dropIndex("ix_event_members_event_email");
+  if (existingEmailIndex) {
+    try {
+      await database.collection("eventMembers").dropIndex("ix_event_members_event_email");
+    } catch (error) {
+      if (error?.code !== 27 && error?.codeName !== "IndexNotFound") throw error;
+    }
+  }
 
   for (const definition of indexDefinitions) {
     await database

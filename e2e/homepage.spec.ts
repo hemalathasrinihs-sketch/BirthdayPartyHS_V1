@@ -14,3 +14,19 @@ test("unauthenticated organizers are redirected away from the dashboard", async 
   await expect(page).toHaveURL(/\/sign-in$/);
   await expect(page.getByRole("heading", { name: "Organizer sign in" })).toBeVisible();
 });
+
+test("unauthenticated users cannot open the Create Event page", async ({ page }) => {
+  await page.goto("/dashboard/events/new");
+  await expect(page).toHaveURL(/\/sign-in$/);
+  await expect(page.getByRole("heading", { name: "Organizer sign in" })).toBeVisible();
+});
+
+test("the event creation API rejects requests without an authenticated organizer", async ({
+  page,
+}) => {
+  const response = await page.request.post("/api/v1/events", {
+    headers: { "Idempotency-Key": "4bcb409a-81b5-47a7-9ae8-6f9ac9b65708" },
+    data: {},
+  });
+  expect(response.status()).toBe(401);
+});

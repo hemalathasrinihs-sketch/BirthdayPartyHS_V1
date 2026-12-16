@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { formatEventDate, formatRecoveryRemaining } from "@/modules/events/dashboard-format";
+import { getEventThemeLabel } from "@/modules/events/event-themes";
 
 type RecoverableEvent = {
   id: string;
@@ -97,7 +98,7 @@ export default function RestoreDeletedEvents({
             >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <p className="text-sm text-stone-500">{event.theme.replaceAll("_", " ")}</p>
+                  <p className="text-sm text-stone-500">{getEventThemeLabel(event.theme)}</p>
                   <h3 className="mt-1 text-lg font-semibold text-stone-900">
                     {event.childName}&apos;s birthday
                   </h3>

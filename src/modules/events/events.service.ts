@@ -5,16 +5,35 @@ import {
   findActiveEventMembershipsByUser,
   findEventMembersByEvent,
   insertActiveEventMembership,
+  insertEventMember,
   type EventMemberRole,
 } from "@/modules/memberships/memberships.repository";
-import { eventIdSchema } from "@/modules/events/events.schemas";
+import {
+  createEventSchema,
+  eventIdSchema,
+  idempotencyKeySchema,
+} from "@/modules/events/events.schemas";
+import {
+  EVENT_CREATION_IDEMPOTENCY_RETENTION_MS,
+  deleteExpiredEventCreationIdempotencyRecord,
+  findEventCreationIdempotencyRecord,
+  hashCanonicalEventCreationRequest,
+  insertEventCreationIdempotencyRecord,
+} from "@/modules/events/event-creation-idempotency.repository";
 import {
   findEventById,
   findEventByIdAndOwner,
   findEventsDueForArchive,
+  insertEvent,
   updateEventIfStatus,
 } from "@/modules/events/events.repository";
-import type { EventDocument } from "@/modules/events/events.types";
+import { normalizedMembershipEmailSchema } from "@/modules/memberships/memberships.schemas";
+import type {
+  CreateEventInput,
+  EventCreationResponse,
+  EventDocument,
+} from "@/modules/events/events.types";
+import { toEventVenueDocumentFields } from "@/modules/events/events.types";
 import { getOrganizerProfileByGoogleSubject } from "@/modules/users/users.service";
 import {
   getConfiguredEventTokenKeyring,
@@ -25,6 +44,7 @@ import {
 import type { EventTokenMetadata, EventTokenPurpose } from "@/server/security/event-tokens";
 import { getServerEnv } from "@/server/config/env";
 import { getDatabase, withMongoTransaction } from "@/server/db/mongodb";
+import { getEventArchiveAt } from "@/server/time/event-lifecycle";
 
 export class EventServiceError extends Error {
   constructor(
@@ -59,6 +79,252 @@ async function getOwnerId(googleSubject: string): Promise<ObjectId> {
   if (!profile)
     throw new EventServiceError("USER_NOT_FOUND", "Authenticated organizer was not found.");
   return asObjectId(profile.id);
+}
+
+type CreateEventResult = {
+  response: EventCreationResponse;
+  status: 200 | 201;
+  replayed: boolean;
+};
+
+function canonicalCreateEventRequest(event: CreateEventInput): string {
+  return JSON.stringify({
+    childName: event.childName,
+    eventDate: event.eventDate,
+    timezone: event.timezone,
+    theme: event.theme,
+    ...(event.venue
+      ? {
+          venue: {
+            name: event.venue.name,
+            address: event.venue.address,
+            contactName: event.venue.contactName,
+            contactPhone: event.venue.contactPhone,
+            mapsUrl: event.venue.mapsUrl,
+          },
+        }
+      : {}),
+  });
+}
+
+function idempotentReplay(
+  record: Awaited<ReturnType<typeof findEventCreationIdempotencyRecord>>,
+  requestHash: string,
+  now: Date,
+): CreateEventResult | null {
+  if (!record) return null;
+  if (!(record.expiresAt instanceof Date) || !Number.isFinite(record.expiresAt.getTime())) {
+    throw new EventServiceError("IDEMPOTENCY_INVARIANT", "The event request record is invalid.");
+  }
+  if (record.expiresAt.getTime() <= now.getTime()) return null;
+  if (record.requestHash !== requestHash) {
+    throw new EventServiceError(
+      "IDEMPOTENCY_KEY_REUSED",
+      "This request key was already used for different event details.",
+    );
+  }
+  return { response: record.responseSnapshot, status: 200, replayed: true };
+}
+
+function isDuplicateKeyError(error: unknown): boolean {
+  return Boolean(error && typeof error === "object" && "code" in error && error.code === 11000);
+}
+
+/** Creates the event and all Owner/active-membership records as one transaction. */
+export async function createEvent(
+  input: { googleSubject: string; idempotencyKey: string; event: unknown },
+  now = new Date(),
+): Promise<CreateEventResult> {
+  assertValidNow(now);
+  const eventInput = createEventSchema.parse(input.event);
+  const idempotencyKey = idempotencyKeySchema.parse(input.idempotencyKey);
+  const archiveAt = getEventArchiveAt(eventInput.eventDate, eventInput.timezone);
+
+  const profile = await getOrganizerProfileByGoogleSubject(input.googleSubject);
+  if (!profile)
+    throw new EventServiceError("USER_NOT_FOUND", "Authenticated organizer was not found.");
+  const ownerId = asObjectId(profile.id);
+  const ownerEmail = normalizedMembershipEmailSchema.parse(profile.email);
+  const requestHash = hashCanonicalEventCreationRequest(canonicalCreateEventRequest(eventInput));
+  const database = await getDatabase();
+
+  const priorRecord = await findEventCreationIdempotencyRecord(database, ownerId, idempotencyKey);
+  const priorReplay = idempotentReplay(priorRecord, requestHash, now);
+  if (priorReplay) return priorReplay;
+
+  if (archiveAt.getTime() <= now.getTime()) {
+    throw new EventServiceError(
+      "EVENT_ALREADY_ARCHIVED",
+      "Choose an event date whose archive time is still in the future.",
+    );
+  }
+
+  const eventId = new ObjectId();
+  const keyring = getConfiguredEventTokenKeyring();
+  const [invitation, gallery] = await Promise.all([
+    generateEventToken(database, keyring, {
+      eventId: eventId.toHexString(),
+      purpose: "invitation",
+      tokenVersion: 1,
+    }),
+    generateEventToken(database, keyring, {
+      eventId: eventId.toHexString(),
+      purpose: "gallery",
+      tokenVersion: 1,
+    }),
+  ]);
+  const venue = eventInput.venue ? toEventVenueDocumentFields(eventInput.venue) : undefined;
+  const responseSnapshot = {
+    event: {
+      id: eventId.toHexString(),
+      childName: eventInput.childName,
+      eventDate: eventInput.eventDate,
+      timezone: eventInput.timezone,
+      theme: eventInput.theme,
+      ...(eventInput.venue ? { venue: eventInput.venue } : {}),
+      status: "ACTIVE" as const,
+    },
+  };
+
+  try {
+    const response = await withMongoTransaction(async (transactionDatabase, session) => {
+      const concurrentRecord = await findEventCreationIdempotencyRecord(
+        transactionDatabase,
+        ownerId,
+        idempotencyKey,
+        session,
+      );
+      const concurrentReplay = idempotentReplay(concurrentRecord, requestHash, now);
+      if (concurrentReplay) return concurrentReplay;
+      if (concurrentRecord) {
+        await deleteExpiredEventCreationIdempotencyRecord(
+          transactionDatabase,
+          ownerId,
+          idempotencyKey,
+          now,
+          session,
+        );
+      }
+
+      const existingLocks = await findActiveEventMembershipsByUser(
+        transactionDatabase,
+        ownerId,
+        session,
+      );
+      if (existingLocks.length) {
+        throw new EventServiceError(
+          "ACTIVE_EVENT_CONFLICT",
+          "You already belong to an active event.",
+        );
+      }
+
+      await insertEvent(
+        transactionDatabase,
+        {
+          _id: eventId,
+          ownerId,
+          childName: eventInput.childName,
+          eventDate: eventInput.eventDate,
+          timezone: eventInput.timezone,
+          theme: eventInput.theme,
+          ...(venue ? { venue } : {}),
+          status: "ACTIVE",
+          invitationTokens: [
+            {
+              hash: invitation.metadata.hash,
+              keyVersion: invitation.metadata.keyVersion,
+              tokenVersion: invitation.metadata.tokenVersion,
+              status: "CURRENT",
+              validUntil: null,
+            },
+          ],
+          galleryTokens: [
+            {
+              hash: gallery.metadata.hash,
+              keyVersion: gallery.metadata.keyVersion,
+              tokenVersion: gallery.metadata.tokenVersion,
+            },
+          ],
+          archiveAt,
+          archivedAt: null,
+          deletedAt: null,
+          purgeAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        session,
+      );
+      await insertEventMember(
+        transactionDatabase,
+        {
+          eventId,
+          userId: ownerId,
+          email: ownerEmail,
+          role: "OWNER",
+          status: "ACTIVE",
+          invitedAt: null,
+          joinedAt: now,
+          removedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        },
+        session,
+      );
+      await insertActiveEventMembership(
+        transactionDatabase,
+        { userId: ownerId, eventId, role: "OWNER", createdAt: now },
+        session,
+      );
+      await insertEventCreationIdempotencyRecord(
+        transactionDatabase,
+        {
+          ownerId,
+          rawKey: idempotencyKey,
+          canonicalRequest: canonicalCreateEventRequest(eventInput),
+          eventId,
+          responseSnapshot,
+          createdAt: now,
+          expiresAt: new Date(now.getTime() + EVENT_CREATION_IDEMPOTENCY_RETENTION_MS),
+        },
+        session,
+      );
+
+      return {
+        response: {
+          ...responseSnapshot,
+          invitationUrl: toLinkUrl("invitation", invitation.token),
+          galleryUrl: toLinkUrl("gallery", gallery.token),
+        },
+        status: 201 as const,
+        replayed: false,
+      };
+    });
+    return response;
+  } catch (error) {
+    if (
+      !isDuplicateKeyError(error) &&
+      !(error instanceof EventServiceError && error.code === "ACTIVE_EVENT_CONFLICT")
+    ) {
+      throw error;
+    }
+    const currentDatabase = await getDatabase();
+    const committedRecord = await findEventCreationIdempotencyRecord(
+      currentDatabase,
+      ownerId,
+      idempotencyKey,
+    );
+    const committedReplay = idempotentReplay(committedRecord, requestHash, now);
+    if (committedReplay) return committedReplay;
+
+    const locks = await findActiveEventMembershipsByUser(currentDatabase, ownerId);
+    if (locks.length) {
+      throw new EventServiceError(
+        "ACTIVE_EVENT_CONFLICT",
+        "You already belong to an active event.",
+      );
+    }
+    throw error;
+  }
 }
 
 async function requireOwnedEvent(

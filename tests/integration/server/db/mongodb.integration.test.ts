@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { ObjectId, type Db } from "mongodb";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
+  EVENT_CREATION_IDEMPOTENCY_RETENTION_MS,
   findEventCreationIdempotencyRecord,
   insertEventCreationIdempotencyRecord,
 } from "@/modules/events/event-creation-idempotency.repository";
@@ -11,6 +12,7 @@ import { findEventById, insertEvent } from "@/modules/events/events.repository";
 import { getOrganizerDashboard } from "@/modules/events/dashboard.service";
 import {
   archiveEventIfDue,
+  createEvent,
   deleteEvent,
   restoreEvent,
   rotateGalleryLink,
@@ -42,6 +44,7 @@ import {
 import { generateEventToken, verifyEventToken } from "@/server/security/event-tokens";
 import { parseEventTokenKeyring } from "@/server/config/event-token-keyring";
 import { getMongoIntegrationTestConfiguration } from "../../../../scripts/mongodb-test-configuration.mjs";
+import { addCalendarDays, getEventArchiveAt, getLocalDate } from "@/server/time/event-lifecycle";
 
 const integrationConfiguration = getMongoIntegrationTestConfiguration(process.env);
 const collectionName = `transaction_probe_${randomUUID().replaceAll("-", "")}`;
@@ -169,6 +172,17 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     process.env.EVENT_TOKEN_ACTIVE_KEY_VERSION = tokenKeyVersion;
 
     database = await getDatabase();
+    for (const requiredCollection of [collectionName, EVENT_TOKEN_KEY_VERSIONS_COLLECTION]) {
+      try {
+        await database.createCollection(requiredCollection);
+      } catch (error) {
+        if (!(error && typeof error === "object" && "code" in error && error.code === 48)) {
+          throw error;
+        }
+      }
+    }
+    const scriptPath = resolve(process.cwd(), "scripts/ensure-mongodb-indexes.mjs");
+    execFileSync(process.execPath, [scriptPath], { stdio: "pipe" });
   });
 
   afterAll(async () => {
@@ -697,7 +711,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
           childName: "Integration Child",
           eventDate: "2027-02-14",
           timezone: "Asia/Kolkata",
-          theme: "DINOSAUR",
+          theme: "superhero",
           status: "ACTIVE",
         },
       },
@@ -716,6 +730,344 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
         expiresAt: new Date(Date.now() + 120_000),
       }),
     ).rejects.toMatchObject({ code: 11000 });
+  });
+
+  it("creates an event, Owner membership, active lock and hashed-token records atomically", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const owner = await createOrganizer("event-create-owner");
+    const now = new Date();
+    const eventDate = addCalendarDays(getLocalDate(now, "Asia/Kolkata"), 10);
+    const result = await createEvent(
+      {
+        googleSubject: owner.subject,
+        idempotencyKey: randomUUID(),
+        event: {
+          childName: "Creation Integration",
+          eventDate,
+          timezone: "Asia/Kolkata",
+          theme: "jungle_safari",
+          venue: { name: "Community Hall", address: "Coimbatore" },
+        },
+      },
+      now,
+    );
+
+    expect(result.status).toBe(201);
+    expect(result.response.event.theme).toBe("jungle_safari");
+    expect(result.response.invitationUrl).toContain("/api/v1/public/invitations/");
+    expect(result.response.galleryUrl).toContain("/api/v1/public/galleries/");
+    const event = await findEventById(database, result.response.event.id);
+    expect(event?.ownerId).toEqual(owner.id);
+    expect(event?.archiveAt?.getTime()).toBeGreaterThan(now.getTime());
+    expect(event?.invitationTokens[0]).not.toHaveProperty("token");
+    expect(event?.galleryTokens[0]).not.toHaveProperty("token");
+    createdEventIds.push(event!._id);
+
+    const membership = await findEventMemberByEventAndUser(database, event!._id, owner.id);
+    expect(membership).toMatchObject({ role: "OWNER", status: "ACTIVE", email: owner.email });
+    createdMemberIds.push(membership!._id);
+    const idempotencyRecord = await database
+      .collection<{ _id: ObjectId }>("eventCreationIdempotency")
+      .findOne({ ownerId: owner.id });
+    createdIdempotencyIds.push(idempotencyRecord!._id);
+    await expect(findActiveEventMembershipByUser(database, owner.id)).resolves.toMatchObject({
+      eventId: event!._id,
+      role: "OWNER",
+    });
+  });
+
+  it("replays a same-key event request without creating duplicate records or returning tokens again", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const owner = await createOrganizer("event-create-replay");
+    const now = new Date();
+    const eventDate = addCalendarDays(getLocalDate(now, "Asia/Kolkata"), 10);
+    const request = {
+      childName: "Idempotent Creation",
+      eventDate,
+      timezone: "Asia/Kolkata",
+      theme: "princess",
+    };
+    const idempotencyKey = randomUUID();
+    const first = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      now,
+    );
+    const replay = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      now,
+    );
+    expect(first.status).toBe(201);
+    expect(replay.status).toBe(200);
+    expect(replay.replayed).toBe(true);
+    expect(replay.response).not.toHaveProperty("invitationUrl");
+    expect(replay.response).not.toHaveProperty("galleryUrl");
+
+    const event = await findEventById(database, first.response.event.id);
+    expect(event).not.toBeNull();
+    createdEventIds.push(event!._id);
+    const membership = await findEventMemberByEventAndUser(database, event!._id, owner.id);
+    createdMemberIds.push(membership!._id);
+    const idempotencyRecord = await database
+      .collection<{ _id: ObjectId }>("eventCreationIdempotency")
+      .findOne({ ownerId: owner.id });
+    createdIdempotencyIds.push(idempotencyRecord!._id);
+    await expect(database.collection("events").countDocuments({ ownerId: owner.id })).resolves.toBe(
+      1,
+    );
+    await expect(
+      database.collection("eventMembers").countDocuments({ eventId: event!._id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("eventCreationIdempotency").countDocuments({ ownerId: owner.id }),
+    ).resolves.toBe(1);
+  });
+
+  it("replays a same-key request after archiveAt when its 24-hour idempotency record is valid", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const archiveAt = getEventArchiveAt("2099-01-15", "Asia/Kolkata");
+    const createdAt = new Date(archiveAt.getTime() - 60_000);
+    const replayAt = new Date(archiveAt.getTime() + 60_000);
+    const owner = await createOrganizer("event-create-archive-replay", createdAt);
+    const idempotencyKey = randomUUID();
+    const request = {
+      childName: "Archive Deadline Replay",
+      eventDate: "2099-01-15",
+      timezone: "Asia/Kolkata",
+      theme: "princess",
+    };
+    const created = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      createdAt,
+    );
+    expect(created.status).toBe(201);
+    const eventId = new ObjectId(created.response.event.id);
+    createdEventIds.push(eventId);
+    const membership = await findEventMemberByEventAndUser(database, eventId, owner.id);
+    expect(membership).not.toBeNull();
+    createdMemberIds.push(membership!._id);
+    const idempotencyRecord = await findEventCreationIdempotencyRecord(
+      database,
+      owner.id,
+      idempotencyKey,
+    );
+    expect(idempotencyRecord).not.toBeNull();
+    createdIdempotencyIds.push(idempotencyRecord!._id);
+    expect(idempotencyRecord!.expiresAt.getTime()).toBeGreaterThan(replayAt.getTime());
+    expect(replayAt.getTime()).toBeGreaterThan(archiveAt.getTime());
+
+    const replay = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      replayAt,
+    );
+
+    expect(replay.status).toBe(200);
+    expect(replay.replayed).toBe(true);
+    expect(replay.response.event).toEqual(created.response.event);
+    expect(replay.response).not.toHaveProperty("invitationUrl");
+    expect(replay.response).not.toHaveProperty("galleryUrl");
+    await expect(database.collection("events").countDocuments({ ownerId: owner.id })).resolves.toBe(
+      1,
+    );
+    await expect(
+      database.collection("eventMembers").countDocuments({ eventId, userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("eventCreationIdempotency").countDocuments({ ownerId: owner.id }),
+    ).resolves.toBe(1);
+  });
+
+  it("resolves concurrent identical requests with the same idempotency key to one event", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const owner = await createOrganizer("event-create-same-key-race");
+    const now = new Date();
+    const eventDate = addCalendarDays(getLocalDate(now, "Asia/Kolkata"), 10);
+    const idempotencyKey = randomUUID();
+    const request = {
+      childName: "Concurrent Idempotent Party",
+      eventDate,
+      timezone: "Asia/Kolkata",
+      theme: "superhero",
+    };
+
+    const results = await Promise.all([
+      createEvent({ googleSubject: owner.subject, idempotencyKey, event: request }, now),
+      createEvent({ googleSubject: owner.subject, idempotencyKey, event: request }, now),
+    ]);
+
+    expect(results.map((result) => result.status).sort()).toEqual([200, 201]);
+    expect(results[0].response.event.id).toBe(results[1].response.event.id);
+    expect(results.filter((result) => result.replayed)).toHaveLength(1);
+    const replay = results.find((result) => result.replayed)!;
+    expect(replay.response).not.toHaveProperty("invitationUrl");
+    expect(replay.response).not.toHaveProperty("galleryUrl");
+
+    const eventId = new ObjectId(results[0].response.event.id);
+    createdEventIds.push(eventId);
+    const membership = await findEventMemberByEventAndUser(database, eventId, owner.id);
+    expect(membership).toMatchObject({ role: "OWNER", status: "ACTIVE" });
+    createdMemberIds.push(membership!._id);
+    const idempotencyRecord = await database
+      .collection<{ _id: ObjectId }>("eventCreationIdempotency")
+      .findOne({ ownerId: owner.id });
+    expect(idempotencyRecord).not.toBeNull();
+    createdIdempotencyIds.push(idempotencyRecord!._id);
+
+    await expect(database.collection("events").countDocuments({ ownerId: owner.id })).resolves.toBe(
+      1,
+    );
+    await expect(database.collection("eventMembers").countDocuments({ eventId })).resolves.toBe(1);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("eventCreationIdempotency").countDocuments({ ownerId: owner.id }),
+    ).resolves.toBe(1);
+  });
+
+  it("replaces an expired but physically present idempotency record without waiting for TTL cleanup", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const owner = await createOrganizer("event-create-expired-key");
+    const createdAt = new Date();
+    const eventDate = addCalendarDays(getLocalDate(createdAt, "Asia/Kolkata"), 10);
+    const idempotencyKey = randomUUID();
+    const request = {
+      childName: "Reused Idempotency Key Party",
+      eventDate,
+      timezone: "Asia/Kolkata",
+      theme: "princess",
+    };
+    const original = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      createdAt,
+    );
+    const originalEventId = new ObjectId(original.response.event.id);
+    createdEventIds.push(originalEventId);
+    const originalMembership = await findEventMemberByEventAndUser(
+      database,
+      originalEventId,
+      owner.id,
+    );
+    createdMemberIds.push(originalMembership!._id);
+    const originalRecord = await findEventCreationIdempotencyRecord(
+      database,
+      owner.id,
+      idempotencyKey,
+    );
+    expect(originalRecord).not.toBeNull();
+    createdIdempotencyIds.push(originalRecord!._id);
+
+    const reuseAt = new Date(createdAt.getTime() + EVENT_CREATION_IDEMPOTENCY_RETENTION_MS + 1);
+    await deleteEvent(
+      { eventId: originalEventId.toHexString(), googleSubject: owner.subject },
+      reuseAt,
+    );
+    await database
+      .collection("eventCreationIdempotency")
+      .updateOne(
+        { _id: originalRecord!._id },
+        { $set: { expiresAt: new Date(reuseAt.getTime() - 1) } },
+      );
+    const stillPresent = await findEventCreationIdempotencyRecord(
+      database,
+      owner.id,
+      idempotencyKey,
+    );
+    expect(stillPresent?._id).toEqual(originalRecord!._id);
+    expect(stillPresent!.expiresAt.getTime()).toBeLessThanOrEqual(reuseAt.getTime());
+
+    const replacement = await createEvent(
+      { googleSubject: owner.subject, idempotencyKey, event: request },
+      reuseAt,
+    );
+    expect(replacement.status).toBe(201);
+    expect(replacement.replayed).toBe(false);
+    expect(replacement.response.event.id).not.toBe(original.response.event.id);
+    const replacementEventId = new ObjectId(replacement.response.event.id);
+    createdEventIds.push(replacementEventId);
+    const replacementMembership = await findEventMemberByEventAndUser(
+      database,
+      replacementEventId,
+      owner.id,
+    );
+    expect(replacementMembership).toMatchObject({ role: "OWNER", status: "ACTIVE" });
+    createdMemberIds.push(replacementMembership!._id);
+
+    const currentRecord = await findEventCreationIdempotencyRecord(
+      database,
+      owner.id,
+      idempotencyKey,
+    );
+    expect(currentRecord).not.toBeNull();
+    expect(currentRecord!._id).not.toEqual(originalRecord!._id);
+    expect(currentRecord!.eventId).toEqual(replacementEventId);
+    createdIdempotencyIds.push(currentRecord!._id);
+    await expect(
+      database.collection("eventCreationIdempotency").countDocuments({
+        ownerId: owner.id,
+        keyHash: currentRecord!.keyHash,
+      }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("eventMembers").countDocuments({
+        eventId: replacementEventId,
+        userId: owner.id,
+        status: "ACTIVE",
+      }),
+    ).resolves.toBe(1);
+  });
+
+  it("rolls back a losing concurrent active-event creation without partial event or membership records", async () => {
+    await registerEventTokenKeyVersion(database, tokenKeyVersion);
+    const owner = await createOrganizer("event-create-race");
+    const now = new Date();
+    const eventDate = addCalendarDays(getLocalDate(now, "Asia/Kolkata"), 10);
+    const request = (childName: string) => ({
+      googleSubject: owner.subject,
+      idempotencyKey: randomUUID(),
+      event: { childName, eventDate, timezone: "Asia/Kolkata", theme: "space_adventure" },
+    });
+
+    const results = await Promise.allSettled([
+      createEvent(request("Concurrent Party A"), now),
+      createEvent(request("Concurrent Party B"), now),
+    ]);
+    expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    const rejected = results.find((result) => result.status === "rejected");
+    expect(rejected).toMatchObject({
+      status: "rejected",
+      reason: { code: "ACTIVE_EVENT_CONFLICT" },
+    });
+    await expect(database.collection("events").countDocuments({ ownerId: owner.id })).resolves.toBe(
+      1,
+    );
+    await expect(
+      database.collection("eventMembers").countDocuments({ userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("activeEventMemberships").countDocuments({ userId: owner.id }),
+    ).resolves.toBe(1);
+    await expect(
+      database.collection("eventCreationIdempotency").countDocuments({ ownerId: owner.id }),
+    ).resolves.toBe(1);
+
+    const created = await database
+      .collection<{ _id: ObjectId }>("events")
+      .findOne({ ownerId: owner.id });
+    if (created) createdEventIds.push(created._id);
+    const member = await database
+      .collection<{ _id: ObjectId }>("eventMembers")
+      .findOne({ userId: owner.id });
+    if (member) createdMemberIds.push(member._id);
+    const idempotencyRecord = await database
+      .collection<{ _id: ObjectId }>("eventCreationIdempotency")
+      .findOne({ ownerId: owner.id });
+    if (idempotencyRecord) createdIdempotencyIds.push(idempotencyRecord._id);
   });
 
   it("persists key-version metadata and rejects its tokens immediately after revocation", async () => {
@@ -1163,7 +1515,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
           childName: "Committed Child",
           eventDate: "2027-02-14",
           timezone: "Asia/Kolkata",
-          theme: "DINOSAUR",
+          theme: "superhero",
           status: "ACTIVE",
           invitationTokens: [currentInvitationToken()],
           galleryTokens: [currentGalleryToken()],
@@ -1237,7 +1589,7 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
             childName: "Rolled Back Child",
             eventDate: "2027-02-14",
             timezone: "Asia/Kolkata",
-            theme: "DINOSAUR",
+            theme: "superhero",
             status: "ACTIVE",
             invitationTokens: [currentInvitationToken()],
             galleryTokens: [currentGalleryToken()],

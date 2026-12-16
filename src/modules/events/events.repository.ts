@@ -30,6 +30,7 @@ type EventUpdate = Partial<
 >;
 
 export type NewEventDocument = Omit<EventDocument, "_id" | "createdAt" | "updatedAt"> & {
+  _id?: ObjectId;
   createdAt?: Date;
   updatedAt?: Date;
 };
@@ -95,6 +96,9 @@ export function assertGalleryTokenSet(tokens: readonly GalleryTokenDocument[]): 
 }
 
 function assertEventDocument(document: NewEventDocument): void {
+  if (document._id !== undefined && !(document._id instanceof ObjectId)) {
+    throw new Error("Event ID must be a MongoDB ObjectId.");
+  }
   if (!(document.ownerId instanceof ObjectId)) throw new Error("An event owner ID is required.");
   if (!document.childName.trim()) throw new Error("An event child name is required.");
   if (!isDateOnlyString(document.eventDate)) throw new Error("Invalid event date.");
@@ -161,7 +165,7 @@ export async function insertEvent(
   const document: EventDocument = {
     ...input,
     archiveAt: input.archiveAt ?? getEventArchiveAt(input.eventDate, input.timezone),
-    _id: new ObjectId(),
+    _id: input._id ?? new ObjectId(),
     createdAt: now,
     updatedAt: input.updatedAt ?? now,
   };

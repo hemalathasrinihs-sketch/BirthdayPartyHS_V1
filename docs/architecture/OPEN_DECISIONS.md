@@ -34,3 +34,9 @@ This register records items left open by the SDD, Database Design, and API Desig
 ## Scaffolded authentication choice
 
 JWT sessions with the custom MongoDB `users` collection are approved. The MongoDB Auth.js adapter and separate sessions collection remain out of scope unless a specific requirement is reviewed and approved.
+
+## Approved decisions for Phase 3A
+
+- Birthday themes are predefined. Stable IDs are `superhero`, `princess`, `jungle_safari`, and `space_adventure`; store IDs in MongoDB and use their labels only for display.
+- Event creation permits a past calendar date only while the event's timezone-aware archiveAt (midnight at the start of the seventh day after the event date) is later than now. Reject creation at or after archiveAt.
+- **Approved V1 rule:** Event creation idempotency keys are UUID v4 values scoped to the Owner and retained for 24 hours from record creation. Within that period, the same key and request returns the original sanitized event snapshot, and the same key with different event details returns `409 IDEMPOTENCY_KEY_REUSED`. After expiry the key may be reused, even if MongoDB TTL cleanup has not removed the record; request handling enforces logical expiry. Replays never return invitation/gallery URLs because raw tokens are not persisted.

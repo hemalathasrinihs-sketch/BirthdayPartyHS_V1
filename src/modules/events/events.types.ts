@@ -114,6 +114,7 @@ export type EventCreationResponse = {
     venue?: EventVenue;
     status: "ACTIVE";
   };
-  invitationUrl: string;
-  galleryUrl: string;
+  /** Returned only for the original successful request; raw tokens are never persisted. */
+  invitationUrl?: string;
+  galleryUrl?: string;
 };

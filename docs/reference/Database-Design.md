@@ -64,7 +64,7 @@ ownerId Reference to users._id
 childName String
 eventDate Date-only string in YYYY-MM-DD form, interpreted with timezone
 timezone IANA timezone, e.g. Asia/Kolkata
-theme Predefined theme ID
+theme Stable predefined theme ID: `superhero`, `princess`, `jungle_safari`, or `space_adventure`; store the ID, not its display label
 venue Embedded venueName, address, contactPerson, contactPhone, directionsUrl
 status ACTIVE | ARCHIVED | DELETED
 invitationTokens Array of invitation token metadata: hash, keyVersion, tokenVersion, status (CURRENT | PREVIOUS), and validUntil for PREVIOUS tokens
@@ -225,7 +225,7 @@ eventId Reference to events._id
 responseSnapshot Sanitized event response snapshot without invitation/gallery URLs or token/security metadata
 createdAt Timestamp
 expiresAt Expiration timestamp
-Notes: Never store the raw idempotency key. TTL cleanup is asynchronous; request handling must enforce logical expiry using expiresAt <= now.
+Notes: Never store the raw idempotency key. Set expiresAt to createdAt plus the approved 24-hour V1 retention period. TTL cleanup is asynchronous; request handling must enforce logical expiry using expiresAt <= now and safely replace an expired record even while it remains physically present. Within the retention window, same-key/same-request calls replay the sanitized response snapshot and same-key/different-request calls conflict. The response snapshot excludes raw invitation/gallery URLs and token/security metadata; an idempotent replay never returns one-time raw links.
 
 
 ## Page 6

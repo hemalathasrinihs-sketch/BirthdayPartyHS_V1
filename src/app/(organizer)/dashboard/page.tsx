@@ -4,6 +4,7 @@ import { getEventCountdown, formatEventDate } from "@/modules/events/dashboard-f
 import { getOrganizerDashboard, type DashboardEvent } from "@/modules/events/dashboard.service";
 import { redirect } from "next/navigation";
 import RestoreDeletedEvents from "./restore-deleted-events";
+import { getEventThemeLabel } from "@/modules/events/event-themes";
 
 function EventCard({ event, now }: { event: DashboardEvent; now: Date }) {
   const countdown = getEventCountdown(event.eventDate, event.timezone, now);
@@ -15,7 +16,7 @@ function EventCard({ event, now }: { event: DashboardEvent; now: Date }) {
     <article className="rounded-3xl border border-stone-200 bg-white p-6 shadow-sm shadow-stone-200/50">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <p className="text-sm font-medium text-stone-500">{event.theme.replaceAll("_", " ")}</p>
+          <p className="text-sm font-medium text-stone-500">{getEventThemeLabel(event.theme)}</p>
           <h3 className="mt-2 text-2xl font-semibold tracking-tight text-stone-900">
             {event.childName}&apos;s birthday
           </h3>
@@ -155,6 +156,12 @@ export default async function DashboardPage() {
               </p>
               <h2 className="mt-2 text-2xl font-semibold tracking-tight">Events</h2>
             </div>
+            <Link
+              href="/dashboard/events/new"
+              className="rounded-xl bg-orange-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-orange-800"
+            >
+              Create event
+            </Link>
           </div>
 
           {dashboard.activeEvents.length > 0 ? (

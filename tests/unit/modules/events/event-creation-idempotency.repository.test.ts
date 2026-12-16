@@ -11,14 +11,14 @@ import {
 const ownerId = new ObjectId();
 const eventId = new ObjectId();
 const rawKey = "4bcb409a-81b5-47a7-9ae8-6f9ac9b65708";
-const canonicalRequest = '{"childName":"Aarav","theme":"DINOSAUR"}';
+const canonicalRequest = '{"childName":"Aarav","theme":"superhero"}';
 const snapshot = {
   event: {
     id: eventId.toHexString(),
     childName: "Aarav",
     eventDate: "2027-02-14",
     timezone: "Asia/Kolkata",
-    theme: "DINOSAUR",
+    theme: "superhero",
     status: "ACTIVE" as const,
   },
 };

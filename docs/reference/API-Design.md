@@ -172,11 +172,12 @@ Notifications GET /events/{eventId}/notifications Event member
 5. Event APIs
 5.1 Create event
 POST /api/v1/events — Organizer. Creates an event and Owner membership. Enforces the one-active-event rule.
+Requires a UUID v4 `Idempotency-Key` header. The key is scoped to the authenticated Owner and remains valid for 24 hours from record creation. Repeating the same key and request within that window returns the original sanitized event snapshot; reusing it for different details returns `409 IDEMPOTENCY_KEY_REUSED`. After 24 hours the key may be reused, even if asynchronous MongoDB TTL cleanup has not run. Replays do not return the one-time invitation/gallery URLs because raw tokens are never persisted.
 {
   "childName": "Aarav",
   "eventDate": "2027-02-14",
   "timezone": "Asia/Kolkata",
-  "theme": "DINOSAUR",
+  "theme": "superhero",
   "venue": {
     "name": "Community Hall",
     "address": "Coimbatore, Tamil Nadu",
@@ -190,9 +191,9 @@ POST /api/v1/events — Organizer. Creates an event and Owner membership. Enforc
 ## Page 5
 
 Birthday Party Management — API Design V1.0 Page 5
-Response: 201 Created. Returns eventId, event details, status=ACTIVE and the invitation/gallery link creation result
-according to the frontend sharing flow. Raw token values should only be returned when created/rotated, not stored in
-plaintext.
+Theme IDs are `superhero` (Superhero), `princess` (Princess), `jungle_safari` (Jungle Safari), and `space_adventure` (Space Adventure). The API accepts IDs only and persists the stable ID. The supplied date may be in the past only while the calculated archive time (00:00 at the start of the seventh day after the event date in its timezone) is still later than the current time; otherwise return `400 EVENT_ALREADY_ARCHIVED`.
+
+Response: 201 Created. Returns event ID and details, status=ACTIVE, and the invitation/gallery URLs once. The event, Owner membership, active-event lock and idempotency record are committed in one MongoDB transaction. The Owner ID is derived from the authenticated Google subject through the Users Service. Raw token values are returned only on initial creation and are never stored in plaintext. Concurrent creation that loses the active-event lock race returns `409 ACTIVE_EVENT_CONFLICT` without partial records.
 5.2 Read and update event
 GET /api/v1/events/{eventId} — Event member. Returns event details visible to organizers.
 PATCH /api/v1/events/{eventId} — Event member. Allows updates to permitted event fields. Owner-only settings must be
@@ -201,7 +202,7 @@ separately checked. Event status and lifecycle timestamps are server-managed.
   "childName": "Aarav",
   "eventDate": "2027-02-14",
   "timezone": "Asia/Kolkata",
-  "theme": "SPACE",
+  "theme": "space_adventure",
   "venue": { "name": "Updated Venue", "address": "Coimbatore" }
 }
 5.3 Delete and restore event
@@ -432,7 +433,7 @@ Photo deletion retry Use retry-safe deletion handling if S3 deletion partially f
     "childName": "Aarav",
     "eventDate": "2027-02-14",
     "timezone": "Asia/Kolkata",
-    "theme": "DINOSAUR",
+    "theme": "superhero",
     "venue": {
       "name": "Community Hall",
       "address": "Coimbatore, Tamil Nadu"

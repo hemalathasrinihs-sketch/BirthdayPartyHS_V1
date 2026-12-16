@@ -54,7 +54,7 @@ The product helps families, friends and professional organizers plan and manage 
 organizer dashboard and a guest-facing portal. The architecture prioritizes a small operational footprint and avoids
 unnecessary infrastructure.
 1.1 V1 objectives
- Create and manage a children's birthday event.
+ Create and manage a children's birthday event with one of four stable theme IDs: `superhero`, `princess`, `jungle_safari`, or `space_adventure`.
  Support Event Owner and Co-organizer roles.
  Provide shared invitations, family-level RSVPs and a photo gallery.
  Manage tasks, expenses, percentage-based expense splits, return gifts and an event-day schedule.
@@ -172,7 +172,7 @@ src/
   worker/ (scheduled-jobs)
 
 4.2 Organizer dashboard
-The authenticated organizer dashboard is a server-rendered view of the signed-in user's event memberships. Resolve the
+The authenticated organizer dashboard is a server-rendered view of the signed-in user's event memberships. An authenticated organizer can open the Create Event form to provide a child name, event date, IANA timezone, one predefined theme ID, and basic optional venue details. The create endpoint derives the Owner from the session through the Users Service and transactionally creates the event, Owner membership, active-event lock and 24-hour idempotency record. The Owner-scoped UUID v4 key replays the sanitized result for the same request, conflicts if reused for different details before expiry, and can be reused after logical expiry even while asynchronous TTL cleanup is pending. Replay results never include one-time invitation or gallery URLs. It rejects dates whose timezone-aware archiveAt is at or before now. Successful creation redirects to the dashboard. Resolve the
 Auth.js Google subject through the Users Service and use the internal MongoDB user ID for membership queries. Show active
 and archived events separately with event-owned timezone/date information and the organizer's role. Navigation links to
 the event, archived and Owner-only recently-deleted sections. Event cards show the date/countdown, timezone, theme, venue

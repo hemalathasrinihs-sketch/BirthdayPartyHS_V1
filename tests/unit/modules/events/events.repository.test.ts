@@ -67,6 +67,15 @@ describe("event repository", () => {
     expect(insertOne).toHaveBeenCalledWith(event, { session });
   });
 
+  it("honors a preallocated MongoDB event ID for token creation and insertion", async () => {
+    const { database, insertOne } = createDatabase();
+    const requestedId = new ObjectId();
+    const event = await insertEvent(database, { ...createEventInput(), _id: requestedId });
+
+    expect(event._id).toEqual(requestedId);
+    expect(insertOne).toHaveBeenCalledWith(event, {});
+  });
+
   it("derives archiveAt from the seventh calendar day in the event timezone", async () => {
     const { database, insertOne } = createDatabase();
     const eventWithoutArchiveAt = { ...createEventInput(), archiveAt: null };

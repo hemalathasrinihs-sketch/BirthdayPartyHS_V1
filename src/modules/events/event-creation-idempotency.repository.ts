@@ -9,6 +9,8 @@ import type {
   EventCreationResponseSnapshot,
 } from "@/modules/events/events.types";
 
+export const EVENT_CREATION_IDEMPOTENCY_RETENTION_MS = 24 * 60 * 60 * 1000;
+
 export function hashEventCreationIdempotencyKey(rawKey: string): string {
   const key = idempotencyKeySchema.parse(rawKey);
   return createHash("sha256").update(key, "utf8").digest("hex");
@@ -81,4 +83,23 @@ export async function findEventCreationIdempotencyRecord(
   return database
     .collection<EventCreationIdempotencyDocument>("eventCreationIdempotency")
     .findOne({ ownerId, keyHash }, session ? { session } : {});
+}
+
+export async function deleteExpiredEventCreationIdempotencyRecord(
+  database: Db,
+  ownerId: ObjectId,
+  rawKey: string,
+  now: Date,
+  session?: ClientSession,
+): Promise<boolean> {
+  if (!(ownerId instanceof ObjectId))
+    throw new Error("Idempotency owner ID must be a MongoDB ObjectId.");
+  if (!Number.isFinite(now.getTime())) throw new Error("Invalid idempotency timestamp.");
+  const result = await database
+    .collection<EventCreationIdempotencyDocument>("eventCreationIdempotency")
+    .deleteOne(
+      { ownerId, keyHash: hashEventCreationIdempotencyKey(rawKey), expiresAt: { $lte: now } },
+      session ? { session } : {},
+    );
+  return result.deletedCount === 1;
 }
