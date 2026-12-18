@@ -198,6 +198,7 @@ Response: 201 Created. Returns event ID and details, status=ACTIVE, and the invi
 GET /api/v1/events/{eventId} — Event member. Returns event details visible to organizers.
 PATCH /api/v1/events/{eventId} — Event member. Allows updates to permitted event fields. Owner-only settings must be
 separately checked. Event status and lifecycle timestamps are server-managed.
+Both operations require an ACTIVE membership and return data.event with the caller's role and effective status, excluding token metadata. Missing, deleted and inaccessible events return 404. Archived events are read-only (409). Co-organizers may patch theme and individual venue fields only (403 for Owner-only fields). Date or timezone changes resulting in archiveAt <= now return 400 EVENT_ALREADY_ARCHIVED without changes.
 {
   "childName": "Aarav",
   "eventDate": "2027-02-14",

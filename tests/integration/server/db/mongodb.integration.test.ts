@@ -2,7 +2,8 @@ import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { resolve } from "node:path";
 import { ObjectId, type Db } from "mongodb";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as memberships from "@/modules/memberships/memberships.repository";
 import {
   EVENT_CREATION_IDEMPOTENCY_RETENTION_MS,
   findEventCreationIdempotencyRecord,
@@ -11,6 +12,8 @@ import {
 import { findEventById, insertEvent } from "@/modules/events/events.repository";
 import { getOrganizerDashboard } from "@/modules/events/dashboard.service";
 import {
+  getEventDetails,
+  patchEvent,
   archiveEventIfDue,
   createEvent,
   deleteEvent,
@@ -1112,6 +1115,124 @@ describe.skipIf(!integrationConfiguration.enabled)("MongoDB replica-set integrat
     await expect(archiveEventIfDue(event._id.toHexString(), now)).resolves.toBe(false);
   });
 
+  it.each(["removal", "archival", "deletion", "venue"] as const)(
+    "rechecks an overlapping edit after concurrent %s",
+    async (operation) => {
+      const now = new Date("2027-01-20T00:00:00Z");
+      const archiveAt = new Date("2027-01-21T18:30:00Z");
+      const owner = await createOrganizer("race_owner", now);
+      const coOrganizer = await createOrganizer("race_co", now);
+      const event = await createLifecycleEvent(owner, { now, coOrganizer, archiveAt });
+      const eventId = event._id.toHexString();
+      const input = { eventId, googleSubject: owner.subject };
+      const member = await findEventMemberByEventAndUser(database, event._id, coOrganizer.id);
+      const edit = () =>
+        patchEvent(
+          { eventId, googleSubject: coOrganizer.subject, patch: { venue: { name: "Garden" } } },
+          now,
+        );
+      // Commit the competing transaction after authorization and before the edit's first write.
+      // Only intercept the first attempt. MongoDB retries use the real repository throughout.
+      const write = memberships.updateEventMember;
+      const spy = vi
+        .spyOn(memberships, "updateEventMember")
+        .mockImplementationOnce(async (...args) => {
+          if (operation === "removal")
+            await removeCoOrganizer({ ...input, membershipId: member!._id.toHexString() }, now);
+          if (operation === "archival")
+            expect(await archiveEventIfDue(eventId, archiveAt)).toBe(true);
+          if (operation === "deletion") await deleteEvent(input, now);
+          if (operation === "venue")
+            await patchEvent({ ...input, patch: { venue: { address: "Lake Road\nGate 2" } } }, now);
+          return write(...args);
+        });
+      try {
+        if (operation === "venue") {
+          await edit();
+          expect((await findEventById(database, eventId))?.venue).toEqual({
+            venueName: "Garden",
+            address: "Lake Road\nGate 2",
+          });
+        } else {
+          const code = operation === "archival" ? "EVENT_NOT_ACTIVE" : "EVENT_NOT_FOUND";
+          await expect(edit()).rejects.toMatchObject({ code });
+          await expect(edit()).rejects.toMatchObject({ code });
+          const stored = await findEventById(database, eventId);
+          expect(stored?.venue).toBeUndefined();
+          expect(stored?.status).toBe(
+            operation === "archival" ? "ARCHIVED" : operation === "deletion" ? "DELETED" : "ACTIVE",
+          );
+        }
+        expect(spy).toHaveBeenCalled();
+        expect(
+          await database
+            .collection("activeEventMemberships")
+            .countDocuments({ eventId: event._id }),
+        ).toBe(operation === "venue" ? 2 : operation === "removal" ? 1 : 0);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each([
+    [{ eventDate: "2027-01-16" }, "2027-01-22T18:30:00Z"],
+    [{ timezone: "America/New_York" }, "2027-01-22T05:00:00Z"],
+  ] as const)("recalculates archiveAt for a single change %o", async (patch, expected) => {
+    const now = new Date("2027-01-21T12:00:00Z");
+    const owner = await createOrganizer("single_edit", now);
+    const event = await createLifecycleEvent(owner, {
+      now,
+      archiveAt: new Date("2027-01-21T18:30:00Z"),
+    });
+    const input = { eventId: event._id.toHexString(), googleSubject: owner.subject };
+    const before = await findEventById(database, input.eventId);
+    const invalid =
+      "eventDate" in patch ? { eventDate: "2027-01-14" } : { timezone: "Pacific/Auckland" };
+    await expect(patchEvent({ ...input, patch: invalid }, now)).rejects.toMatchObject({
+      code: "EVENT_ALREADY_ARCHIVED",
+    });
+    expect(await findEventById(database, input.eventId)).toEqual(before);
+    await patchEvent({ ...input, patch }, now);
+    expect(await findEventById(database, input.eventId)).toMatchObject({
+      eventDate: event.eventDate,
+      timezone: event.timezone,
+      ...patch,
+      archiveAt: new Date(expected),
+    });
+  });
+
+  it("keeps rejected edits atomic and reflects saved changes in details and dashboard", async () => {
+    const now = new Date("2027-01-20T00:00:00Z");
+    const owner = await createOrganizer("edit_owner", now);
+    const event = await createLifecycleEvent(owner, {
+      archiveAt: new Date("2027-01-21T18:30:00Z"),
+      now,
+    });
+    const input = { eventId: event._id.toHexString(), googleSubject: owner.subject };
+    const before = await findEventById(database, input.eventId);
+    for (const eventDate of ["2027-01-12", "2027-01-13"]) {
+      await expect(
+        patchEvent({ ...input, patch: { childName: "Rejected", eventDate, timezone: "UTC" } }, now),
+      ).rejects.toMatchObject({ code: "EVENT_ALREADY_ARCHIVED" });
+      expect(await findEventById(database, input.eventId)).toEqual(before);
+      expect(
+        await database.collection("activeEventMemberships").countDocuments({ eventId: event._id }),
+      ).toBe(1);
+    }
+    const patch = {
+      childName: "Saved",
+      eventDate: "2027-01-14",
+      timezone: "UTC",
+      theme: "superhero",
+    };
+    await patchEvent({ ...input, patch }, now);
+    expect((await findEventById(database, input.eventId))?.archiveAt).toEqual(
+      new Date("2027-01-21T00:00:00Z"),
+    );
+    expect(await getEventDetails(input, now)).toMatchObject(patch);
+    expect((await getOrganizerDashboard(owner.subject, now)).activeEvents[0]).toMatchObject(patch);
+  });
   it("soft-deletes active events, releases locks, and keeps deletion retries idempotent", async () => {
     const now = new Date();
     const owner = await createOrganizer("delete_owner", now);

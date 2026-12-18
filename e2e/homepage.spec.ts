@@ -30,3 +30,12 @@ test("the event creation API rejects requests without an authenticated organizer
   });
   expect(response.status()).toBe(401);
 });
+
+test("event details require a signed-in organizer", async ({ page, request }) => {
+  const id = "0123456789abcdef01234567";
+  await page.goto("/dashboard/events/" + id);
+  await expect(page).toHaveURL(/\/sign-in/);
+  const api = "/api/v1/events/" + id;
+  expect((await request.get(api)).status()).toBe(401);
+  expect((await request.patch(api, { data: { theme: "princess" } })).status()).toBe(401);
+});

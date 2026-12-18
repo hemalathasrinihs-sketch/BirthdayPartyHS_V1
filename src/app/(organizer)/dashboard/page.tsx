@@ -78,6 +78,12 @@ function EventCard({ event, now }: { event: DashboardEvent; now: Date }) {
           ))}
         </ul>
       </div>
+      <Link
+        className="mt-5 inline-block font-semibold text-orange-800"
+        href={`/dashboard/events/${event.id}`}
+      >
+        View event
+      </Link>
     </article>
   );
 }

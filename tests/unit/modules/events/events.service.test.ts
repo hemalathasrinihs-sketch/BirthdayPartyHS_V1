@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   database: { collection: vi.fn() },
   session: {},
+  findEventMemberByEventAndUser: vi.fn(),
+  updateEventMember: vi.fn(),
   findEventById: vi.fn(),
   findEventByIdAndOwner: vi.fn(),
   findEventsDueForArchive: vi.fn(),
@@ -32,6 +34,8 @@ vi.mock("@/modules/memberships/memberships.repository", () => ({
   deleteActiveEventMembershipsByEvent: mocks.deleteActiveEventMembershipsByEvent,
   findActiveEventMembershipsByEvent: mocks.findActiveEventMembershipsByEvent,
   findActiveEventMembershipsByUser: mocks.findActiveEventMembershipsByUser,
+  findEventMemberByEventAndUser: mocks.findEventMemberByEventAndUser,
+  updateEventMember: mocks.updateEventMember,
   findEventMembersByEvent: mocks.findEventMembersByEvent,
   insertActiveEventMembership: mocks.insertActiveEventMembership,
 }));
@@ -55,6 +59,8 @@ vi.mock("@/server/security/event-tokens", () => ({
 vi.mock("@/server/config/env", () => ({ getServerEnv: mocks.getServerEnv }));
 
 import {
+  getEventDetails,
+  patchEvent,
   archiveEventIfDue,
   deleteEvent,
   restoreEvent,
@@ -102,6 +108,7 @@ function membership(userId: ObjectId, role: "OWNER" | "CO_ORGANIZER") {
     eventId,
     userId,
     email: `${role.toLowerCase()}@example.com`,
+    updatedAt: now,
     role,
     status: "ACTIVE",
   };
@@ -132,6 +139,87 @@ describe("event lifecycle service", () => {
     ]);
   });
 
+  describe("organizer details", () => {
+    const input = { eventId: eventId.toHexString(), googleSubject: ownerSubject };
+    const patch = { eventDate: "2027-01-13", timezone: "UTC", childName: "Updated" };
+    beforeEach(() => {
+      mocks.findEventById.mockResolvedValue(eventFixture());
+      mocks.findEventMemberByEventAndUser.mockResolvedValue(membership(ownerId, "OWNER"));
+      mocks.updateEventMember.mockResolvedValue(true);
+    });
+    it.each([0, 1])("rejects archive time at or before now (offset %i)", async (offset) => {
+      await expect(patchEvent({ ...input, patch }, new Date(+now + offset))).rejects.toMatchObject({
+        code: "EVENT_ALREADY_ARCHIVED",
+      });
+      expect(mocks.updateEventIfStatus).not.toHaveBeenCalled();
+      expect(mocks.updateEventMember).not.toHaveBeenCalled();
+      expect(mocks.deleteActiveEventMembershipsByEvent).not.toHaveBeenCalled();
+    });
+    it("allows an owner edit one millisecond before the new deadline", async () => {
+      const before = new Date(+now - 1);
+      const details = await getEventDetails(input, before);
+      expect(details.role).toBe("OWNER");
+      expect(JSON.stringify(details)).not.toMatch(/tokens/i);
+      await expect(patchEvent({ ...input, patch }, before)).resolves.toMatchObject(patch);
+      expect(mocks.updateEventIfStatus).toHaveBeenCalledWith(
+        mocks.database,
+        input.eventId,
+        "ACTIVE",
+        { ...patch, archiveAt: now },
+        mocks.session,
+        new Date(+now + 1),
+      );
+    });
+    it("limits co-organizers to theme and partial venue changes", async () => {
+      mocks.getOrganizerProfileByGoogleSubject.mockResolvedValue({
+        id: coOrganizerId.toHexString(),
+      });
+      mocks.findEventMemberByEventAndUser.mockResolvedValue(
+        membership(coOrganizerId, "CO_ORGANIZER"),
+      );
+      mocks.findEventById.mockResolvedValue({ ...eventFixture(), venue: { address: "Road" } });
+      expect((await getEventDetails(input, now)).role).toBe("CO_ORGANIZER");
+      for (const [key, value] of Object.entries(patch))
+        await expect(
+          patchEvent({ ...input, patch: { theme: "princess", [key]: value } }, now),
+        ).rejects.toMatchObject({ code: "FORBIDDEN" });
+      expect(mocks.updateEventIfStatus).not.toHaveBeenCalled();
+      await expect(
+        patchEvent({ ...input, patch: { theme: "princess", venue: { name: "Hall" } } }, now),
+      ).resolves.toMatchObject({ theme: "princess", venue: { name: "Hall", address: "Road" } });
+    });
+    it.each(["PENDING", "REMOVED", null])("denies membership %s", async (status) => {
+      mocks.findEventMemberByEventAndUser.mockResolvedValue(
+        status ? { ...membership(ownerId, "OWNER"), status } : null,
+      );
+      for (const op of [
+        () => getEventDetails(input, now),
+        () => patchEvent({ ...input, patch }, now),
+      ])
+        await expect(op()).rejects.toMatchObject({ code: "EVENT_NOT_FOUND" });
+    });
+    it.each(["ACTIVE", "ARCHIVED", "DELETED"] as const)(
+      "protects expired or hidden %s events",
+      async (status) => {
+        mocks.findEventById.mockResolvedValue({ ...eventFixture(status), archiveAt: now });
+        if (status === "DELETED")
+          await expect(getEventDetails(input, now)).rejects.toMatchObject({
+            code: "EVENT_NOT_FOUND",
+          });
+        else
+          await expect(getEventDetails(input, now)).resolves.toMatchObject({ status: "ARCHIVED" });
+        await expect(patchEvent({ ...input, patch }, now)).rejects.toMatchObject({
+          code: status === "DELETED" ? "EVENT_NOT_FOUND" : "EVENT_NOT_ACTIVE",
+        });
+      },
+    );
+    it("rejects invalid input before writing", async () => {
+      await expect(
+        patchEvent({ ...input, patch: { timezone: "Invalid/Zone" } }, now),
+      ).rejects.toMatchObject({ name: "ZodError" });
+      expect(mocks.updateEventIfStatus).not.toHaveBeenCalled();
+    });
+  });
   it("archives at the inclusive deadline and releases the matching organizer locks", async () => {
     const event = eventFixture();
     mocks.findEventById.mockResolvedValue(event);

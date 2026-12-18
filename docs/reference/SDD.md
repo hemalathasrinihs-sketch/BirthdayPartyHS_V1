@@ -366,6 +366,8 @@ The 30-day window is the application's soft-delete recovery period. MongoDB back
 may retain data beyond that period. Do not promise immediate erasure from backups until backup expiry and deletion
 behavior are separately designed.
 9.4 Event date changes
+The organizer dashboard links to /dashboard/events/[eventId]. Only the Owner can edit child name, date and timezone. Both active organizer roles can edit theme and venue on active events. Archived details are read-only.
+For date or timezone edits, reject the entire patch when the resulting archive time is at or before now. Editing never archives an event or releases locks.
 If the owner changes the date before archive, recalculate the archive time using the new date and timezone. Reopening or
 changing an already archived event is not yet defined.
 10. Email and scheduled processing

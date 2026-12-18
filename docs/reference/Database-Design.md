@@ -70,6 +70,7 @@ status ACTIVE | ARCHIVED | DELETED
 invitationTokens Array of invitation token metadata: hash, keyVersion, tokenVersion, status (CURRENT | PREVIOUS), and validUntil for PREVIOUS tokens
 galleryTokens Array of separate gallery token metadata: hash, keyVersion and tokenVersion; retain only currently valid metadata so rotation immediately invalidates prior links
 archiveAt Scheduled archive timestamp, calculated from eventDate and timezone by the event lifecycle service
+Date and timezone edits require a resulting archiveAt strictly later than now. The edit transaction writes the active membership and event together to detect concurrent removal or lifecycle changes. It leaves active-event locks unchanged.
 archivedAt Nullable timestamp
 deletedAt / purgeAt Deletion time and 30-day purge deadline
 createdAt / updatedAt Timestamps

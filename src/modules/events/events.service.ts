@@ -4,12 +4,15 @@ import {
   findActiveEventMembershipsByEvent,
   findActiveEventMembershipsByUser,
   findEventMembersByEvent,
+  findEventMemberByEventAndUser,
+  updateEventMember,
   insertActiveEventMembership,
   insertEventMember,
   type EventMemberRole,
 } from "@/modules/memberships/memberships.repository";
 import {
   createEventSchema,
+  eventPatchSchema,
   eventIdSchema,
   idempotencyKeySchema,
 } from "@/modules/events/events.schemas";
@@ -33,7 +36,7 @@ import type {
   EventCreationResponse,
   EventDocument,
 } from "@/modules/events/events.types";
-import { toEventVenueDocumentFields } from "@/modules/events/events.types";
+import { toEventVenueApiFields, toEventVenueDocumentFields } from "@/modules/events/events.types";
 import { getOrganizerProfileByGoogleSubject } from "@/modules/users/users.service";
 import {
   getConfiguredEventTokenKeyring,
@@ -845,4 +848,113 @@ export async function verifyInvitationToken(token: string, now = new Date()) {
 
 export async function verifyGalleryToken(token: string, now = new Date()) {
   return verifyToken(token, "gallery", now);
+}
+
+type EventAccess = { eventId: string; googleSubject: string };
+
+async function readOrganizerEvent(
+  db: Db,
+  session: ClientSession,
+  id: ObjectId,
+  userId: ObjectId,
+  now: Date,
+) {
+  assertValidNow(now);
+  const event = await findEventById(db, id.toHexString(), session);
+  const member = await findEventMemberByEventAndUser(db, id, userId, session);
+  if (
+    !event ||
+    event.status === "DELETED" ||
+    member?.status !== "ACTIVE" ||
+    member.role !== (event.ownerId.equals(userId) ? "OWNER" : "CO_ORGANIZER")
+  )
+    throw new EventServiceError("EVENT_NOT_FOUND", "Event not found.");
+  if (
+    event.status === "ACTIVE" &&
+    (!(event.archiveAt instanceof Date) || !Number.isFinite(event.archiveAt.getTime()))
+  )
+    throw new EventServiceError("EVENT_LIFECYCLE_INVARIANT", "Invalid event archive time.");
+  const active = event.status === "ACTIVE" && event.archiveAt! > now;
+  return { event, member, active };
+}
+
+function details(event: EventDocument, role: EventMemberRole, active: boolean) {
+  const { childName, eventDate, timezone, theme, venue } = event;
+  return {
+    id: event._id.toHexString(),
+    childName,
+    eventDate,
+    timezone,
+    theme,
+    role,
+    status: active ? "ACTIVE" : "ARCHIVED",
+    venue: venue && toEventVenueApiFields(venue),
+  };
+}
+
+export async function getEventDetails(input: EventAccess, now?: Date) {
+  const id = parseEventId(input.eventId);
+  const userId = await getOwnerId(input.googleSubject);
+  return withMongoTransaction(async (db, session) => {
+    const { event, member, active } = await readOrganizerEvent(
+      db,
+      session,
+      id,
+      userId,
+      now ?? new Date(),
+    );
+    return details(event, member.role, active);
+  });
+}
+
+export async function patchEvent(input: EventAccess & { patch: unknown }, at?: Date) {
+  const id = parseEventId(input.eventId);
+  const { venue, ...fields } = eventPatchSchema.parse(input.patch);
+  const userId = await getOwnerId(input.googleSubject);
+  return withMongoTransaction(async (db, session) => {
+    const now = at ?? new Date();
+    const { event, member, active } = await readOrganizerEvent(db, session, id, userId, now);
+    if (!active) throw new EventServiceError("EVENT_NOT_ACTIVE", "Archived events are read-only.");
+    if (member.role !== "OWNER" && Object.keys(fields).some((key) => key !== "theme"))
+      throw new EventServiceError(
+        "FORBIDDEN",
+        "Only the owner can change the child name, date or timezone.",
+      );
+    const update = {
+      ...fields,
+      ...(venue && { venue: { ...event.venue, ...toEventVenueDocumentFields(venue) } }),
+    };
+    const archiveAt =
+      fields.eventDate || fields.timezone
+        ? getEventArchiveAt(fields.eventDate ?? event.eventDate, fields.timezone ?? event.timezone)
+        : event.archiveAt!;
+    if (archiveAt <= now)
+      throw new EventServiceError(
+        "EVENT_ALREADY_ARCHIVED",
+        "Choose a birthday date and timezone whose archive time is still in the future.",
+      );
+    // A same-millisecond no-op cannot detect a concurrent removal or lifecycle change.
+    // Ensure both writes advance updatedAt, without changing the lifecycle clock.
+    const nextTimestamp = (previous: Date) =>
+      previous >= now ? new Date(previous.getTime() + 1) : now;
+    if (
+      !(await updateEventMember(
+        db,
+        member._id,
+        { status: "ACTIVE" },
+        session,
+        nextTimestamp(member.updatedAt),
+      )) ||
+      !(await updateEventIfStatus(
+        db,
+        input.eventId,
+        "ACTIVE",
+        { ...update, archiveAt },
+        session,
+        nextTimestamp(event.updatedAt),
+      ))
+    )
+      throw new EventServiceError("EVENT_CHANGED", "Event access changed. Refresh and try again.");
+    return details({ ...event, ...update }, member.role, true);
+  });
 }
